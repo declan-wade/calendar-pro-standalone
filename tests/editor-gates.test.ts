@@ -35,7 +35,6 @@ import {
   panelFieldIndex,
   parseFieldId,
   schemaCtx,
-  universeIndex,
 } from '../src/rendering/editor/field-index';
 import {
   ENTRY_GATES,
@@ -56,6 +55,7 @@ import { computeLabel } from '../src/rendering/editor/localize';
 import { ENTRY_GROUPS, PAGES } from '../src/rendering/editor/pages';
 import * as Routing from '../src/rendering/editor/routing';
 import { EDITOR_STRINGS } from '../src/rendering/editor/strings';
+import { universeIndex } from '../src/rendering/editor/universe';
 import { deepEqual } from '../src/rendering/editor/value';
 import { type EditorWorkspace, WORKSPACES, storedPath } from '../src/rendering/editor/workspace';
 import * as Helpers from '../src/utils/helpers';
@@ -83,12 +83,19 @@ const LIST_ONLY = [
   'content:compact_days_to_show',
   'content:compact_events_to_show',
   'content:compact_events_complete_days',
+  'layout:compact_card_height',
+  'layout:compact_card_max_height',
   'day_header:date_vertical_alignment',
   'day_header:today_indicator_position',
   'separators:month_separator_label',
   'separators:month_separator_label_color',
   'separators:month_separator_label_font_size',
   'calendar:compact_events_to_show',
+  // An event's forecast on a line of its own, which Columns and Grid always draw
+  // (`ViewConfig.WEATHER_OPTION_SCOPE`).
+  'weather:weather.event.own_line',
+  // What a list does once its lanes no longer fit: Columns and Grid shed days instead.
+  'layout:lanes_fallback',
 ];
 
 /** Offered only in Columns. */
@@ -130,6 +137,21 @@ const GRID_ONLY = [
 ];
 
 /**
+ * How narrow a lane may be, which List's lanes and Grid's slices have and Columns' rows do not,
+ * and so All Layouts too.
+ */
+const LIST_AND_GRID = ['layout:min_lane_width'];
+
+/**
+ * The line between two lanes, which List's columns and Columns' rows have and Grid's slices do
+ * not, and so All Layouts too.
+ */
+const LIST_AND_COLUMN_LANES = [
+  'separators:lane_separator_width',
+  'separators:lane_separator_color',
+];
+
+/**
  * Offered in Grid and Month, which draw a long timed event as a bar, and so in All Layouts as
  * well, where an option more than one layout reads is offered.
  */
@@ -147,6 +169,8 @@ const MONTH_ONLY = [
   'layout:month.cell_event_font_size',
   'layout:month.cell_time_font_size',
   'layout:month.min_day_width',
+  'layout:month.start',
+  'layout:month.weeks',
 ];
 
 /**
@@ -178,6 +202,7 @@ const NOT_IN_GRID = [
   'events:show_description_allday',
   'events:show_countdown_allday',
   'events:countdown_once_per_day',
+  'calendar:show_countdown_allday',
   'layout:event_spacing',
   'actions:open_links',
 ];
@@ -202,6 +227,7 @@ const MONTH_LEAVES_OUT: ReadonlyArray<FieldId> = [
   'events:countdown_max_days',
   'events:countdown_once_per_day',
   'events:countdown_exact_days',
+  'events:show_time_left',
   'events:show_progress_bar',
   'events:progress_bar_color',
   'events:progress_bar_height',
@@ -217,6 +243,11 @@ const MONTH_LEAVES_OUT: ReadonlyArray<FieldId> = [
   'events:time_icon_size',
   'weather:weather.event.max_lines',
   'calendar:show_description',
+  'calendar:show_countdown',
+  'calendar:countdown_max_days',
+  'calendar:show_countdown_allday',
+  'calendar:countdown_exact_days',
+  'calendar:show_time_left',
 ];
 
 /**
@@ -227,6 +258,9 @@ const MONTH_LEAVES_OUT: ReadonlyArray<FieldId> = [
  */
 const NOT_IN_MONTH = [
   ...NOT_IN_GRID_OR_MONTH,
+  // Calendar Lanes and a calendar's Lane: a month's day has no room to divide.
+  'layout:lanes',
+  'calendar:lane',
   'layout:height',
   'layout:max_height',
   'events:show_multiday_allday_time',
@@ -267,6 +301,7 @@ const LAYOUT_WEATHER = [
   'weather:weather.event.show_uv_index',
   'weather:weather.event.uv_index_threshold',
   'weather:weather.event.daily_forecast_fallback',
+  'weather:weather.event.own_line',
   'weather:weather.event.icon_size',
   'weather:weather.event.font_size',
   'weather:weather.event.color',
@@ -288,8 +323,8 @@ const LACKS: Readonly<Record<EditorWorkspace, ReadonlyArray<FieldId>>> = {
     ...LAYOUT_WEATHER,
   ],
   list: [...COLUMN_ONLY, ...GRID_ONLY, ...COLUMN_AND_GRID, ...GRID_AND_MONTH, ...MONTH_ONLY],
-  column: [...LIST_ONLY, ...GRID_ONLY, ...GRID_AND_MONTH, ...MONTH_ONLY],
-  grid: [...LIST_ONLY, ...COLUMN_ONLY, ...MONTH_ONLY, ...NOT_IN_GRID],
+  column: [...LIST_ONLY, ...GRID_ONLY, ...GRID_AND_MONTH, ...MONTH_ONLY, ...LIST_AND_GRID],
+  grid: [...LIST_ONLY, ...COLUMN_ONLY, ...MONTH_ONLY, ...NOT_IN_GRID, ...LIST_AND_COLUMN_LANES],
   month: [
     ...LIST_ONLY,
     ...COLUMN_ONLY,
@@ -297,6 +332,8 @@ const LACKS: Readonly<Record<EditorWorkspace, ReadonlyArray<FieldId>>> = {
     ...COLUMN_AND_GRID,
     ...NOT_IN_MONTH,
     ...WEATHER_BY_DAY,
+    ...LIST_AND_GRID,
+    ...LIST_AND_COLUMN_LANES,
   ],
 };
 
@@ -368,6 +405,8 @@ const LEGAL: Readonly<Record<string, ReadonlyArray<unknown>>> = {
   'toolbar.show': [true, false],
   'toolbar.view_switcher': [true, false],
   'toolbar.legend': [false, 'menu', 'chips'],
+  'overlay.toolbar.show': [true, false],
+  'overlay.toolbar.view_switcher': [true, false],
   weather_entity: [undefined, '', 'weather.home'],
   'weather.position': [undefined, 'none', 'date', 'event', 'both'],
   'weather.date.show_uv_index': [undefined, true, false],
@@ -389,10 +428,15 @@ const LEGAL: Readonly<Record<string, ReadonlyArray<unknown>>> = {
   // Zero in three spellings, a length and a keyword; the card draws a rule for the last two.
   month_separator_width: ['0px', '0', '0em', '1px', 'thin'],
   month_separator_label: [true, false],
+  lanes: [true, false],
+  // Anything but `week` reads as a calendar month, which draws no Weeks Shown.
+  'month.start': [undefined, 'month', 'week', 'Week'],
   'entity.accent_color': [undefined, '#ff0000', 'home-assistant'],
   'entity.label_type': [undefined, 'none', 'text', 'icon', 'image'],
   'entity.label': [undefined, 'A', 'mdi:star', 'home-assistant', '/local/a.png', 'person.anna'],
   'entity.show_location': [undefined, true, false],
+  'entity.show_countdown': [undefined, true, false, 'once_per_day'],
+  'entity.show_in_legend': [undefined, true, false],
 };
 
 /**
@@ -944,13 +988,27 @@ describe('the universe', () => {
     // in every workspace. Then Card Height became the whole card's in every layout: Month gained
     // its three controls and lost its wide pair, and every layout that reads the events area's own
     // height and cap kept them as two fields of their own. Columns and Grid gained When Too Narrow
-    // over their Down To and Below That.
+    // over their Down To and Below That. Then every workspace gained Full-Size Overlay's Layout
+    // and the toolbar's Open Full Size. Then Month gained First Week and Weeks Shown, for the
+    // coming weeks from the start date's. Then List gained On a Line of Its Own for an event's
+    // forecast, which Columns and Grid always draw so. Then List gained Compact Height and
+    // Compact Maximum Height, its compact card's own pair (`LIST_ONLY`). Then every workspace
+    // gained Full-Size Settings' Days To Show and Show Toolbar. Then a calendar gained Image Size,
+    // in every workspace. Then every workspace gained the full-size card's toolbar: its seven
+    // controls, its Layouts in Switcher and its Arrow & Chip Size. Then Grid gained Calendar
+    // Lanes, its Minimum Lane Width and a calendar's Lane. Then List and Columns gained Calendar
+    // Lanes and a calendar's Lane, List Minimum Lane Width and When Lanes Don't Fit, and All
+    // Layouts the three that more than one layout reads. Then a calendar gained Hidden by
+    // Default, in every workspace. Then every workspace but Month gained Show Time Left, and a
+    // calendar its five countdown settings, but for Grid, which draws no countdown on an all-day
+    // event, and Month, which draws none at all. Then List, Columns and All Layouts gained Lane
+    // Rule Width and Lane Rule Color, the line between two lanes.
     expect(sizes).toEqual({
-      shared: { card: 137, calendar: 30 },
-      list: { card: 164, calendar: 31 },
-      column: { card: 161, calendar: 30 },
-      grid: { card: 160, calendar: 30 },
-      month: { card: 105, calendar: 29 },
+      shared: { card: 155, calendar: 38 },
+      list: { card: 186, calendar: 39 },
+      column: { card: 178, calendar: 38 },
+      grid: { card: 176, calendar: 37 },
+      month: { card: 120, calendar: 31 },
     });
   });
 
@@ -1229,6 +1287,7 @@ describe('the gate table', () => {
           'card:toolbar.reset',
           'card:toolbar.refresh',
           'card:toolbar.search',
+          'card:toolbar.overlay',
           'card:toolbar.navigation',
           'card:toolbar.size',
         ],
@@ -1238,6 +1297,28 @@ describe('the gate table', () => {
         kind: 'gate',
         fields: ['card:toolbar.view_switcher_layouts'],
         requires: [p('card:toolbar.show', true, ON), p('card:toolbar.view_switcher', true, ON)],
+      },
+      full_size_toolbar: {
+        kind: 'gate',
+        fields: [
+          'actions:overlay.toolbar.legend',
+          'actions:overlay.toolbar.add_event',
+          'actions:overlay.toolbar.view_switcher',
+          'actions:overlay.toolbar.reset',
+          'actions:overlay.toolbar.refresh',
+          'actions:overlay.toolbar.search',
+          'actions:overlay.toolbar.navigation',
+          'actions:overlay.toolbar.size',
+        ],
+        requires: [p('actions:overlay.toolbar.show', true, ON)],
+      },
+      full_size_switcher_layouts: {
+        kind: 'gate',
+        fields: ['actions:overlay.toolbar.view_switcher_layouts'],
+        requires: [
+          p('actions:overlay.toolbar.show', true, ON),
+          p('actions:overlay.toolbar.view_switcher', true, ON),
+        ],
       },
       forecast: { kind: 'gate', fields: [`${W}position`], requires: [ENTITY] },
       forecast_by_day: {
@@ -1265,6 +1346,7 @@ describe('the gate table', () => {
           `${W}event.show_temp`,
           `${W}event.show_uv_index`,
           `${W}event.daily_forecast_fallback`,
+          `${W}event.own_line`,
           `${W}event.icon_size`,
           `${W}event.font_size`,
           `${W}event.color`,
@@ -1311,6 +1393,11 @@ describe('the gate table', () => {
         fields: ['layout:maximum_height'],
         requires: [p('layout:height_mode', 'maximum', ['maximum'])],
       },
+      month_weeks: {
+        kind: 'mode-value',
+        fields: ['layout:month.weeks'],
+        requires: [p('layout:month.start', 'week', ['week'])],
+      },
       fewer_days: {
         kind: 'mode-value',
         fields: ['layout:column.min_days_to_show', 'layout:time_grid.min_days_to_show'],
@@ -1320,6 +1407,16 @@ describe('the gate table', () => {
         kind: 'mode-value',
         fields: ['layout:column.min_days_fallback', 'layout:time_grid.min_days_fallback'],
         requires: [p('layout:narrow_fit', 'custom', ['custom'])],
+      },
+      min_lane_width: {
+        kind: 'gate',
+        fields: ['layout:min_lane_width', 'layout:lanes_fallback'],
+        requires: [p('layout:lanes', true, ON)],
+      },
+      lane_rules: {
+        kind: 'gate',
+        fields: ['separators:lane_separator_width', 'separators:lane_separator_color'],
+        requires: [p('layout:lanes', true, ON)],
       },
       accent: {
         kind: 'mode-value',
@@ -1379,7 +1476,12 @@ describe('the gate table', () => {
       label_icon_color: {
         kind: 'gate',
         fields: ['calendar:label_icon_color'],
-        requires: [p('calendar:label_type', 'icon', ['icon'])],
+        requires: [p('calendar:label_type', 'icon', ['icon', 'parts'])],
+      },
+      label_image_size: {
+        kind: 'gate',
+        fields: ['calendar:label_image_size'],
+        requires: [p('calendar:label_type', 'image', ['image', 'parts'])],
       },
       label_image_source: {
         kind: 'mode-value',
@@ -1397,6 +1499,7 @@ describe('the gate table', () => {
             p('calendar:label_icon_source', 'custom', ['custom']),
           ],
           [p('calendar:label_type', 'image', ['image'])],
+          [p('calendar:label_type', 'parts', ['parts'])],
         ],
       },
       location_icon: {
@@ -1411,6 +1514,22 @@ describe('the gate table', () => {
           [p('calendar:show_location', 'show', ['show'])],
         ],
       },
+      countdown_refinements: {
+        kind: 'gate',
+        fields: [
+          'calendar:countdown_max_days',
+          'calendar:show_countdown_allday',
+          'calendar:countdown_exact_days',
+        ],
+        requires: [],
+        anyOf: [
+          [
+            p('events:show_countdown', true, [true, 'once_per_day']),
+            p('calendar:show_countdown', 'inherit', ['inherit']),
+          ],
+          [p('calendar:show_countdown', 'show', ['show', 'once_per_day'])],
+        ],
+      },
       show_in_legend: {
         kind: 'gate',
         fields: ['calendar:show_in_legend'],
@@ -1419,6 +1538,20 @@ describe('the gate table', () => {
           p('card:toolbar.legend', 'menu', ['menu', 'chips']),
         ],
         needsKey: 'gate.needs.calendar_filter',
+      },
+      hidden_by_default: {
+        kind: 'gate',
+        fields: ['calendar:hidden_by_default'],
+        requires: [
+          p('card:toolbar.show', true, ON, 'gate.needs.calendar_filter'),
+          p('card:toolbar.legend', 'menu', ['menu', 'chips'], 'gate.needs.calendar_filter'),
+          p('calendar:show_in_legend', true, ON),
+        ],
+      },
+      lane: {
+        kind: 'gate',
+        fields: ['calendar:lane'],
+        requires: [p('layout:lanes', true, ON)],
       },
       show_weather: {
         kind: 'gate',

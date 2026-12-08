@@ -6,7 +6,36 @@ Each entry below covers a whole minor release line — the `X.Y.0` release plus 
 patch that followed it — so this page reads as the card's progression from the first
 public release in January 2025 to today.
 
-## Latest Release: v6.0
+## Latest Release: v6.2
+
+- 🏊 **A Lane for Each Calendar**: [`lanes: true`](/features/lanes) gives each calendar a fixed place on every day: a column beside the dates in List, under a header with each calendar's picture or label, a row across the days in Columns, and a slice of every day's hours in Grid. [`lane`](/features/lanes#one-lane-for-several-calendars) puts several calendars in one lane, a layout's own block can turn lanes on [for that layout alone](/features/lanes#lanes-in-some-layouts-only), and a narrow List [scrolls its lanes or draws the plain list](/features/lanes#how-narrow-a-lane-may-be)
+- 💤 **A Calendar That Starts Hidden**: [`hidden_by_default`](/features/header-toolbar#starting-a-calendar-hidden) starts a calendar hidden in the calendar filter, such as one whose events drive automations, and its chip shows it when it is needed
+- ⏳ **Countdowns for One Calendar**: a calendar can set [its own countdown options](/features/event-content#countdowns-for-one-calendar), so a card counts down to bin days and not to every appointment
+- ⌛ **Time Left on a Running Event**: [`show_time_left`](/features/event-content#time-left-on-a-running-event) says how long an event under way has left, such as "47 min left", beside its progress bar
+- 🏷️ **A Calendar's Label Inside the All-Day Pill**: with `allday_badge: title`, a calendar's [icon, picture, emoji or name](/features/event-content#a-calendars-label-inside-the-pill) now sits inside the pill, ahead of the title, an icon in a circle of its own
+- ⚠️ **Changes to Existing Cards**: inside the pill, `label_icon_color` and `label_image_size` no longer reach a calendar's label, and a calendar's [`color`](/features/core-settings#available-options-for-entity-configuration-objects) now reaches Grid's banners and the wide Month's bars too. The [release notes](/RELEASE_NOTES) list every change
+- 📖 **The Example Stories, Reviewed**: the [Family Hub](/guide/family-calendar) draws a lane per person on the wall, Now & Next shows time left, Small Card, Big Picture opens on the coming four weeks, and Today & Tomorrow and House Log gain a variation each
+- 🐛 **Countdowns in Seven More Languages**: Croatian, Lithuanian and Chinese countdowns, and some counts in Icelandic, Latvian, Romanian and Serbian, now read the way those languages write them
+- 🐛 **Event Limits After an Edit**: a calendar listed twice keeps each entry's `compact_events_to_show` after an edit, instead of showing one event for the whole calendar
+- 🐛 **Grid Shows What Fits**: a block's [location and description](/features/grid-view#what-a-block-shows) show wherever a line of them fits rather than only from 72px tall, its forecast wherever it fits whole, and a one-hour event on the hour keeps its time
+- 🐛 **Phones & Search**: a press answers once, with the control's own wash, [search](/features/header-toolbar#searching-the-card) reads clearly and its ✕ clears the field, and a sheet's handle closes it on a drag down
+- 🐛 **Full Size & the Forecast**: panels opened over [the full-size card](/features/header-toolbar#opening-the-card-full-size) scroll again, and a forecast missing after a Home Assistant restart arrives once it can
+- 🐛 **Typing in Other Scripts**: the Return that confirms a word in Japanese, Chinese or another input method no longer saves the event in Safari
+
+## v6.1
+
+- 🖥️ **The Card, Full Size**: [`tap_action: { action: overlay }`](/features/actions#opening-the-card-full-size), the same in `hold_action`, or the toolbar's [Open Full Size button](/features/header-toolbar#opening-the-card-full-size) opens the same card full size over the dashboard, in Grid on seven days where they fit, with every layout a press away, on the dates the card shows. It closes back to where it was, and [Full-Size Settings](/features/editor#full-size-settings) in the editor says what it opens with. The new Example Story [Small Card, Big Picture](/guide/small-card-big-picture) is a card built around it
+- ⏩ **Month Shows the Coming Weeks**: [`month: { start: week }`](/features/month-view#the-coming-weeks) starts Month on the current week rather than the week of the 1st, and `weeks` shows one to six of them, taller in the wide month the fewer they are. The arrows page a whole page at a time
+- 📏 **A Height for a Compact List**: [`compact_card_height` and `compact_card_max_height`](/features/list-view#compact-expanded-heights) size a list card while it is compact, so it can sit at a fixed size above other cards and fill the screen once expanded
+- 🏷️ **Larger Pictures & Labels of Several Parts**: [`label_image_size`](/features/core-settings#sizing-a-picture-label) draws a calendar's picture label larger, and [`label` as a list](/features/core-settings#combining-a-picture-an-icon-text), such as a face and an icon, draws each part before the title
+- 🌦️ **An Event's Forecast on Its Own Line in List**: [`own_line`](/features/weather#weather-in-the-list-layout) gives an event's forecast the line under its time, as Columns and Grid draw it, with room for the condition in words
+- 👆 **A Tap on a Day Runs Your Own Action**: [`day_tap_action`](/features/actions#running-another-action-from-a-day) takes Home Assistant's own actions, such as your own script, with the day you tapped as `{date}`
+- 🎨 **Date Colors From Your Theme**: a theme can set [the date's colors](/features/theming#date-colors-from-your-theme) for every card that leaves them unset
+- ⚠️ **Changes to Existing Cards**: a `day_tap_action` holding one of Home Assistant's own actions, which the card read as `none`, now runs it, and a theme or card-mod rule that sets the date's colors now reaches the date. The [release notes](/RELEASE_NOTES) list every change
+- 🐛 **A Tap Opens Only the Full-Size Card**: v6.1.1 stops a tap or a hold that [opens the card full size](/features/actions#opening-the-card-full-size) on a touch screen from also opening the event the full-size card draws under the finger
+- 🐛 **Add & Save Answer the First Press**: v6.1.1 makes the first press on Add or Save in [the event popover](/features/actions#the-event-popover) count after typing in an event's description or changing its location, rather than doing nothing
+
+## v6.0
 
 - 📅 **Month View**: [`view: month`](/features/month-view) lays the card out as a wall calendar, six weeks at a glance with every event on its day, and on a phone draws [a narrow month](/features/month-view#the-narrow-month) with the chosen day's events listed underneath. The toolbar pages it a month at a time, and switching layouts keeps the date in view
 - ✏️ **A Rebuilt Visual Editor**: the editor opens on [an overview of the card](/features/editor#the-overview) with pages for the whole card and for each layout, and says in words what every setting is set to and where that comes from. [Search](/features/editor#search) reaches every setting, [Pick From Preview](/features/editor#pick-from-preview) opens one when you point at the card, [Undo & Redo](/features/editor#undo-redo) take back any step, and [Stored Settings](/features/editor#stored-settings) lists what the card sets. It loads only your language, and now speaks Japanese

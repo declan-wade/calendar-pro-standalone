@@ -21,7 +21,7 @@ import * as FormatUtils from '../utils/format';
 import * as Helpers from '../utils/helpers';
 import * as Links from '../utils/links';
 import * as TextDirection from '../utils/text-direction';
-import { splitTitleWords, titleDirection } from '../utils/title-words';
+import { keepEmojiWithWord, splitTitleWords, titleDirection } from '../utils/title-words';
 import * as Weather from '../utils/weather';
 
 //-----------------------------------------------------------------------------
@@ -181,9 +181,10 @@ export function maxDateScale(config: Types.Config): number {
  *   or its language when no country is set
  * @param id The day's id, given only while the day's events are tap targets or the header is
  *   the day's add button; see `dayLabelId` in `activation.ts`
- * @param dayAdd The header as the day's add button: its name and its day. While it is one,
- *   the id moves from the header to the date inside it, which describes the button and the
- *   day's events alike; on the header it would describe both by the button's name.
+ * @param dayAdd The header as the day's add button: its name where it adds an event, and its
+ *   day. While it is one, the id moves from the header to the date inside it, which describes
+ *   the button and the day's events alike; on the header it would describe both by the button's
+ *   name. Without a name, the button runs another action and the date names it.
  * @returns Rendered shared day header
  */
 export function renderSharedDayHeader(
@@ -195,7 +196,7 @@ export function renderSharedDayHeader(
   separator?: { width: string; color: string } | null,
   hass?: Types.Hass | null,
   id?: string,
-  dayAdd?: { label: string; timestamp: number },
+  dayAdd?: { label?: string; timestamp: number },
 ): TemplateResult {
   const todayIndicator = renderTodayIndicator(config, isToday, 'inline');
   const hasInlineIndicator = todayIndicator !== nothing;
@@ -217,8 +218,8 @@ export function renderSharedDayHeader(
       id=${dayAdd ? nothing : (id ?? nothing)}
       role=${dayAdd ? 'button' : nothing}
       tabindex=${dayAdd ? '0' : nothing}
-      aria-label=${dayAdd ? dayAdd.label : nothing}
-      aria-describedby=${dayAdd && id ? id : nothing}
+      aria-label=${dayAdd?.label ?? nothing}
+      aria-describedby=${dayAdd?.label && id ? id : nothing}
       .calendarCardDayAdd=${dayAdd?.timestamp}
     >
       <div
@@ -326,30 +327,35 @@ export function isTileIndicator(config: Types.Config): boolean {
 }
 
 /**
- * The colors a date's weekday, day number and month are drawn in: the configured ones, a
- * weekend's on a weekend, today's on today, and on today's tile a deeper shade of the tile's own
- * color for the number, unless one is named for it.
+ * The colors a date's weekday, day number and month take on their own, each `undefined` where the
+ * card-wide option applies: a weekend's on a weekend, today's on today, and on today's tile a
+ * deeper shade of the tile's own color for the number, unless one is named for it.
+ *
+ * These are written on the part itself, and the card-wide options reach it through the
+ * stylesheet's custom properties (`.weekday`, `.day` and `.month`), where a theme can set them.
+ * Which is which is decided by the option a color came from rather than by its value, so a
+ * weekend color that names the card's own default still wins over a theme's.
  *
  * @param config Card configuration, already resolved for the view
  * @param isWeekendDay Whether the day is a weekend day
  * @param isToday Whether the day is today
  * @param todayTile Whether today's number sits on the tile
- * @returns The three colors
+ * @returns The three colors, `undefined` where the day takes the card's own
  */
-export function dateColors(
+export function ownDateColors(
   config: Types.Config,
   isWeekendDay: boolean,
   isToday: boolean,
   todayTile: boolean,
-): { weekday: string; day: string; month: string } {
-  let weekdayColor = config.weekday_color;
-  let dayColor = config.day_color;
-  let monthColor = config.month_color;
+): { weekday?: string; day?: string; month?: string } {
+  let weekdayColor: string | undefined;
+  let dayColor: string | undefined;
+  let monthColor: string | undefined;
 
   if (isWeekendDay) {
-    weekdayColor = config.weekend_weekday_color || weekdayColor;
-    dayColor = config.weekend_day_color || dayColor;
-    monthColor = config.weekend_month_color || monthColor;
+    weekdayColor = config.weekend_weekday_color || undefined;
+    dayColor = config.weekend_day_color || undefined;
+    monthColor = config.weekend_month_color || undefined;
   }
 
   if (isToday) {
@@ -363,6 +369,38 @@ export function dateColors(
   }
 
   return { weekday: weekdayColor, day: dayColor, month: monthColor };
+}
+
+/** A CSS-wide keyword, which a custom property takes for itself rather than passing it on. */
+const CSS_WIDE_KEYWORD =
+  /^\s*(?:inherit|initial|unset|revert|revert-layer)\s*(?:!\s*important\s*)?$/i;
+
+/**
+ * Whether a value is a CSS-wide keyword, alone or flagged `!important`.
+ *
+ * @param value An option's value
+ * @returns `true` for `inherit`, `initial`, `unset`, `revert` and `revert-layer`
+ */
+export function isCssWideKeyword(value: unknown): boolean {
+  return typeof value === 'string' && CSS_WIDE_KEYWORD.test(value);
+}
+
+/**
+ * A card-wide date or title option, where it still has to be written on the part itself; every
+ * other value reaches the part through its custom property, and this returns `undefined`.
+ *
+ * Two kinds cannot travel through a custom property as written. A CSS-wide keyword is taken by
+ * the property itself rather than passed on, so `initial` would leave the part unset where
+ * written on it, it is the initial value (a `medium` font). And `!important` belongs to the
+ * part's own declaration, where it has always been.
+ *
+ * @param value The option's value
+ * @returns The value where it has to be written inline, otherwise `undefined`
+ */
+export function inlineCardValue(value: string | undefined): string | undefined {
+  return typeof value === 'string' && (isCssWideKeyword(value) || /!\s*important\s*$/i.test(value))
+    ? value
+    : undefined;
 }
 
 /**
@@ -391,6 +429,19 @@ export function dateEmphasis(
 }
 
 /**
+ * A date part's inline style, holding only the declarations given a value, or no attribute at
+ * all where it has none, so a day that departs from nothing carries no style of its own.
+ *
+ * @param declarations Property names mapped to values, `undefined` for none
+ * @returns A style map, or `nothing`
+ */
+export function datePartStyle(declarations: Record<string, string | undefined>) {
+  return Object.values(declarations).some((value) => value !== undefined)
+    ? styleMap(declarations)
+    : nothing;
+}
+
+/**
  * Render the contents of a date block: weekday, day number, optional month, and the already-rendered weather badge.
  *
  * @param date Date to display
@@ -415,16 +466,18 @@ export function renderDateContent(
 
   // Today's and past days' own size, weight and fade. Sizes are scaled as text, as a calendar's
   // `text_scale` scales its events, so a keyword size scales from the size it is drawn at.
+  // Unscaled, a part takes its size from the stylesheet, as it takes the card's own colors
+  // (`ownDateColors`, `inlineCardValue`).
   const scale = dateScale(config, isToday, isPast);
-  const size = (value: string): string => (scale === 1 ? value : scaleDateSize(value, scale));
+  const size = (value: string): string | undefined =>
+    scale === 1 ? inlineCardValue(value) : scaleDateSize(value, scale);
   const { weight, opacity } = dateEmphasis(config, isToday, isPast);
 
   const todayTile = isToday && isTileIndicator(config);
-  const {
-    weekday: weekdayColor,
-    day: dayColor,
-    month: monthColor,
-  } = dateColors(config, isWeekendDay, isToday, todayTile);
+  const own = ownDateColors(config, isWeekendDay, isToday, todayTile);
+  const weekdayColor = own.weekday ?? inlineCardValue(config.weekday_color);
+  const dayColor = own.day ?? inlineCardValue(config.day_color);
+  const monthColor = own.month ?? inlineCardValue(config.month_color);
 
   const translations = Localize.getTranslations(language);
 
@@ -443,7 +496,7 @@ export function renderDateContent(
   return html`
     <div
       class="weekday"
-      style=${styleMap({
+      style=${datePartStyle({
         'font-size': size(config.weekday_font_size),
         color: weekdayColor,
         'font-weight': weight,
@@ -454,7 +507,7 @@ export function renderDateContent(
     </div>
     <div
       class=${todayTile ? 'day today-tile' : 'day'}
-      style=${styleMap({
+      style=${datePartStyle({
         'font-size': size(config.day_font_size),
         color: dayColor,
         'font-weight': weight,
@@ -467,7 +520,7 @@ export function renderDateContent(
       ? html`
           <div
             class="month"
-            style=${styleMap({
+            style=${datePartStyle({
               'font-size': size(config.month_font_size),
               color: monthColor,
               'font-weight': weight,
@@ -542,11 +595,83 @@ export function renderLabel(
   }
 
   if (type === 'image') {
-    return html`<img src="${label}" class="label-image" alt=${alt} />`;
+    return html`<img
+      src="${label}"
+      class="label-image"
+      alt=${alt}
+      @error=${markPictureFailed}
+      @load=${markPictureLoaded}
+    />`;
   }
 
   const glyphClass = isGlyphLabel(label) ? ' label-emoji' : '';
   return html`<span class="calendar-label${glyphClass}">${label}</span>`;
+}
+
+/**
+ * Marks a picture label that could not load, which then gives up the square it is held in while
+ * it loads (`.label-image` in the stylesheet) and is drawn as the browser draws a broken picture.
+ * Held to the square, Chromium squeezed a person's name, the picture's alt text, into it in a
+ * flex row.
+ *
+ * @param ev - The picture's `error` event
+ */
+function markPictureFailed(ev: Event): void {
+  (ev.currentTarget as Element).setAttribute(PICTURE_FAILED, '');
+}
+
+/**
+ * Clears the mark once a picture loads, as one given a new address may.
+ *
+ * @param ev - The picture's `load` event
+ */
+function markPictureLoaded(ev: Event): void {
+  (ev.currentTarget as Element).removeAttribute(PICTURE_FAILED);
+}
+
+/** Set on a picture label that failed to load (`markPictureFailed`). */
+export const PICTURE_FAILED = 'data-label-failed';
+
+/**
+ * A calendar's label inside an all-day title pill, every part in the order it is written, ahead
+ * of the title: an icon cut out of a circle in the pill's ink, a picture cropped to the same
+ * circle, and an emoji or words as text of the pill. `label_icon_color` and `label_image_size`
+ * do not reach it; the pill's own colors and size decide every part.
+ *
+ * @param run - The label parts, in drawing order
+ * @returns The parts, or `nothing` for a run that draws none
+ */
+function renderPillLabels(run: readonly Types.ResolvedLabel[]): TemplateResult | typeof nothing {
+  const parts = run.flatMap((entry): TemplateResult[] => {
+    const type = Helpers.resolveLabelType(entry.value, entry.type);
+    if (type === 'none') return [];
+    if (type === 'icon') {
+      // Drawn twice, one over the other: underneath in the page's color, which is opaque, and on
+      // top in the pill's ground, which need not be. See .pill-label-icon in styles.ts.
+      return [
+        html`<span class="pill-label-icon"
+          ><ha-icon icon=${entry.value} class="pill-label-under" aria-hidden="true"></ha-icon
+          ><ha-icon icon=${entry.value} class="label-icon"></ha-icon
+        ></span>`,
+      ];
+    }
+    if (type === 'image') {
+      return [
+        html`<img
+          src=${entry.value}
+          class="label-image pill-label-picture"
+          alt=${entry.alt ?? ''}
+        />`,
+      ];
+    }
+    const glyphClass = isGlyphLabel(entry.value) ? ' label-emoji' : '';
+    return [html`<span class="calendar-label${glyphClass}">${entry.value}</span>`];
+  });
+  if (parts.length === 0) return nothing;
+  // One real space after the label, so a screen reader reads it and the title as two words; the
+  // margins in styles.ts give the rest of the gap.
+  // prettier-ignore
+  return html`<span class="pill-labels">${parts} </span>`;
 }
 
 /**
@@ -571,8 +696,8 @@ function renderEventTitle(
 ): TemplateResult {
   const isEmptyDay = !!event._isEmptyDay;
   const showEmptyDayCheckmark = isEmptyDay && !event._isCustomEmptyText;
-  // The title is the one governed field the card colors inline rather than through its
-  // custom property, so the sentinel has to be resolved here as well. Resolving it to
+  // A calendar's own color is a governed field the card colors inline on the title rather than
+  // through its custom property, so the sentinel has to be resolved here as well. Resolving it to
   // `undefined` drops the attribute, which hands the question back to `.event-title`'s own
   // `var(--calendar-card-color-event)` — and that is the property the event element has
   // just set to this calendar's accent. Emitting the literal string would work only by
@@ -583,6 +708,12 @@ function renderEventTitle(
     : EntityColors.isAccentTextSentinel(configuredTitleColor)
       ? undefined
       : configuredTitleColor;
+  // What the title is colored in inline: a calendar's own color, or the empty day's. `event_color`
+  // reaches `.event-title` through `--calendar-card-color-event`; written inline as well, it hid
+  // that property, and a rule on the title needed `!important`. It is written inline only where it
+  // cannot travel through the property as written (`inlineCardValue`).
+  const ownTitleColor = !isEmptyDay && Boolean(event._matchedConfig?.color);
+  const titleInk = isEmptyDay || ownTitleColor ? entityColor : inlineCardValue(entityColor);
 
   const labelIconColor = event._matchedConfig?.label_icon_color;
   const labelType = event._matchedConfig?.label_type;
@@ -625,7 +756,9 @@ function renderEventTitle(
                 : segment.text,
           )}</span
         >`
-      : titleString;
+      : titleString === undefined
+        ? titleString
+        : keepEmojiWithWord(titleString);
 
   // The pill is nested INSIDE `.event-title` rather than replacing it, and that placement is
   // what makes the `neutral` treatment mean the right thing here.
@@ -633,14 +766,13 @@ function renderEventTitle(
   // `neutral` is defined as `color: inherit`, so what it resolves to is decided entirely by
   // what it is nested in -- and its wash is currentColor at 14% alpha, so the ground follows
   // the ink. In the time row it inherits the time color, which is the whole point of that
-  // treatment: the row's own ink in a capsule of itself. Put the pill where `.event-title`'s
-  // inline `color` is in scope and it inherits the TITLE color -- `event_color`, or this
-  // calendar's own `color` override -- so the treatment keeps its meaning at both positions
-  // without either needing a rule of its own.
+  // treatment: the row's own ink in a capsule of itself. Put the pill inside `.event-title` and
+  // it inherits the TITLE color -- `event_color`, or this calendar's own `color` override -- so
+  // the treatment keeps its meaning at both positions without either needing a rule of its own.
   //
-  // Nesting is also the only arrangement that works at all. `.event-title` carries its color
-  // as an inline style, and an inline style beats any class selector -- so putting the pill
-  // classes ON that element would let the inline color override `--badge-ink` and every
+  // Nesting is also the only arrangement that works at all. `.event-title` carries a calendar's
+  // own color as an inline style, and an inline style beats any class selector -- so putting the
+  // pill classes ON that element would let the inline color override `--badge-ink` and every
   // treatment but the text source would silently render in the title color.
   //
   // 🚨 The text source publishes the title's color as `--badge-source` rather than letting
@@ -659,25 +791,25 @@ function renderEventTitle(
       (titlePill.inheritsText ? ` --badge-source: ${entityColor};` : '')
     : '';
 
-  // prettier-ignore
-  const titleContent = titlePill
-    ? html`<span
-        class=${pillClass}
-        style=${pillStyle}
-        >${titleText}</span
-      >`
-    : titleText;
-
   // A merged row answers for every calendar that contributed a copy, so it draws each of
   // their labels, in `entities` order, with nothing inserted between them — the 4px gap is
-  // the inline-end margin every label kind already carries. The branch is behavioral rather
-  // than defensive: `mergedLabels` is undefined unless there are two labels to draw, so a
-  // merge whose winner carries none renders as it always has.
-  const labels = mergedLabels
-    ? mergedLabels.map((entry) => renderLabel(entry.value, entry.iconColor, entry.type, entry.alt))
-    : entityLabel
-      ? renderLabel(entityLabel, labelIconColor, labelType, entityLabelAlt)
-      : nothing;
+  // the inline-end margin every label kind already carries. A label written as a list draws
+  // its parts the same way. The branch is behavioral rather than defensive: `mergedLabels` is
+  // undefined unless there are two labels to draw, so a merge whose winner carries none
+  // renders as it always has.
+  //
+  // A title pill takes the whole run inside it instead, ahead of the title; see
+  // `renderPillLabels`. Nothing is drawn before such a title, so it takes the unlabeled markup
+  // below, as a pilled title without a label always has.
+  const labels = titlePill
+    ? nothing
+    : mergedLabels
+      ? mergedLabels.map((entry) =>
+          renderLabel(entry.value, entry.iconColor, entry.type, entry.alt),
+        )
+      : entityLabel
+        ? renderLabel(entityLabel, labelIconColor, labelType, entityLabelAlt)
+        : nothing;
   // Asked of what renders rather than of the configuration: a label whose type resolves to
   // `none` draws nothing, and its title takes the unlabeled markup below.
   const hasCalendarLabel = Array.isArray(labels)
@@ -685,11 +817,29 @@ function renderEventTitle(
     : labels !== nothing;
   // A private event's Private follows a lock, drawn last in the label run, beside the title, so
   // every view lays it out as it does an icon label. In the title's color, which the label run
-  // around it does not take.
-  const lock = event._privateTitle
-    ? PrivateLock.renderRowLock(entityColor ?? 'var(--calendar-card-color-event)')
-    : nothing;
+  // around it does not take. In a title pill it follows the label inside the pill, in the pill's
+  // own ink.
+  const lock =
+    event._privateTitle && !titlePill
+      ? PrivateLock.renderRowLock(titleInk ?? 'var(--calendar-card-color-event)')
+      : nothing;
   const hasLabel = hasCalendarLabel || lock !== nothing;
+
+  const pillRun: Types.ResolvedLabel[] =
+    mergedLabels ??
+    (entityLabel ? [{ value: entityLabel, type: labelType, alt: entityLabelAlt }] : []);
+  const pillLead = titlePill
+    ? [renderPillLabels(pillRun), event._privateTitle ? PrivateLock.renderRowLock() : nothing]
+    : nothing;
+
+  // prettier-ignore
+  const titleContent = titlePill
+    ? html`<span
+        class=${pillClass}
+        style=${pillStyle}
+        >${pillLead}${titleText}</span
+      >`
+    : titleText;
 
   // `scroll_long_titles` forces the title onto a single line so it can scroll horizontally
   // when it overflows. That mode and `title_max_lines` are mutually exclusive by nature —
@@ -712,7 +862,7 @@ function renderEventTitle(
   const titleClass = `event-title ${isEmptyDay ? 'empty-day-title' : ''}${
     oneLineTitle ? ' title-scrollable' : ''
   }`;
-  const titleStyle = entityColor === undefined ? nothing : `color: ${entityColor}`;
+  const titleStyle = titleInk === undefined ? nothing : `color: ${titleInk}`;
 
   // 🚨 On `.event-title`, not on `.title-words` inside it, and never on both. A grid title
   // cut to one line ends where its *block* ends, so a title running against the dashboard
@@ -755,6 +905,17 @@ function renderEventTitle(
       ? (titleDirection(event.summary ?? '') ?? nothing)
       : nothing;
 
+  // `label_image_size`, written only where the calendar sets it: a picture label's height and its
+  // hanging indent read it, and fall back to the text's height without it (see `.label-image` in
+  // styles.ts). From the row's own entry, so a merged row's pictures take the size of the calendar
+  // listed first among them, as its `text_scale` does.
+  const labelImageSize = hasCalendarLabel
+    ? EventUtils.getEntitySetting(event._entityId, 'label_image_size', config, event)
+    : undefined;
+  const summaryStyle = labelImageSize
+    ? `--calendar-card-label-image-size: ${labelImageSize}`
+    : nothing;
+
   // 🚨 No whitespace between the last label and the title, and none inside the title before
   // its text, wherever a label is drawn. Lit keeps both as text nodes, and inline layout
   // collapses them into one visible word space after the label: about 3px on top of the
@@ -787,7 +948,7 @@ function renderEventTitle(
   if (aside && oneLineTitle) {
     return html`
       <div class="summary-row">
-        <div class="summary summary-scroll">${title}</div>
+        <div class="summary summary-scroll" style=${summaryStyle}>${title}</div>
         <div class="title-aside">
           ${renderEventWeather(event, config, weatherForecasts)}${aside}
         </div>
@@ -809,7 +970,7 @@ function renderEventTitle(
   if (aside) {
     return html`
       <div class="summary-row title-wrap${besideLayout === 'cap' ? ' title-capped' : ''}">
-        <div class="summary" dir=${summaryDir}>${title}<span class="title-room"></span></div>
+        <div class="summary" dir=${summaryDir} style=${summaryStyle}>${title}<span class="title-room"></span></div>
         <div class="title-aside">
           <span class="title-strut" aria-hidden="true">\u2060</span>${renderEventWeather(event, config, weatherForecasts)}${aside}
         </div>
@@ -823,7 +984,7 @@ function renderEventTitle(
   // prettier-ignore
   return html`
     <div class="summary-row">
-      <div class="summary${oneLineTitle ? ' summary-scroll' : ''}" dir=${summaryDir}>
+      <div class="summary${oneLineTitle ? ' summary-scroll' : ''}" dir=${summaryDir} style=${summaryStyle}>
         ${title}
       </div>
       ${renderEventWeather(event, config, weatherForecasts)}
@@ -850,8 +1011,8 @@ function hasEventWeather(config: Types.Config, event: Types.CalendarEventData): 
  * @param config Card configuration
  * @param weatherForecasts Fetched forecasts, if any
  * @param placement Where the badge is being placed. `'title'` is the list view's inline
- *   badge inside the summary row; `'row'` is column view's dedicated line, which always
- *   shows the icon and localizes the condition text.
+ *   badge inside the summary row; `'row'` is the line of its own Columns and Grid draw, and List
+ *   with `weather.event.own_line`, which always shows the icon and localizes the condition text.
  * @param hass Home Assistant instance, used only to localize the condition text
  * @returns Rendered badge, or an empty template when there is nothing to show
  */
@@ -1018,7 +1179,8 @@ export interface EventContentParts {
 
   /**
    * The label drawn before the event title: this calendar's own, or the icon Home Assistant
-   * holds for it where the label defers to Home Assistant.
+   * holds for it where the label defers to Home Assistant. A label of one part only; a list of
+   * two or more draws through `mergedLabels` instead.
    *
    * Resolved by the container for the same reason as `locationIcon` above — one answer for
    * both views, and no per-calendar config reads down here — and for one more that is
@@ -1034,8 +1196,10 @@ export interface EventContentParts {
   entityLabelAlt?: string;
 
   /**
-   * One label per calendar that contributed a copy of a merged duplicate, present only on
-   * a row `filter_duplicates` collapsed across two or more calendars that each carry one.
+   * Every label of a row that has two or more to draw: one run of the labels of each calendar
+   * that contributed a copy of a merged duplicate, on a row `filter_duplicates` collapsed across
+   * calendars that carry them, or each part of a label written as a list. See
+   * `EventUtils.resolveMergedLabels`.
    *
    * 🚨 Kept beside `entityLabel` rather than replacing it, and **not** because an iterable
    * binding would disturb the DOM. That was the original justification here and it is
@@ -1063,6 +1227,13 @@ export interface EventContentParts {
    * beside `time-countdown` so a theme can tell the two apart.
    */
   countUp?: boolean;
+  /**
+   * Whether `countdownStr` says how long an event under way has left, "47 min left"
+   * (`show_time_left`). Drawn as a countdown is, in every placement, with `time-left` beside
+   * `time-countdown`. Where the progress bar shares the time row with it, the two are drawn in
+   * one box, so they move to the next line together.
+   */
+  timeLeft?: boolean;
 
   progressPercentage: number | null;
 
@@ -1089,7 +1260,8 @@ export interface EventContentOptions {
   weatherForecasts?: Types.WeatherForecasts;
   /**
    * Where the event weather badge goes. `'title'` uses the summary row; `'row'`
-   * gives the badge its own row beneath the time.
+   * gives the badge its own row beneath the time, as Columns and Grid always do and List does
+   * with `weather.event.own_line`.
    */
   weatherPlacement?: 'title' | 'row';
   /**
@@ -1204,6 +1376,7 @@ export function renderEventContent(
     countdownStr: countdownOnly,
     dayCounter = null,
     countUp = false,
+    timeLeft = false,
     progressPercentage,
     entityLabel,
     entityLabelAlt,
@@ -1217,14 +1390,16 @@ export function renderEventContent(
 
   // The day counter takes the countdown's place where the row has none, so from here on it is
   // the countdown, and every placement below draws it as one. A count-up is drawn as a countdown
-  // is. Their own classes are what tell the three apart, for a theme.
+  // is, and so is time left. Their own classes are what tell the four apart, for a theme.
   const countdownStr = countdownOnly ?? dayCounter;
   const countdownClass =
     countdownOnly === null && dayCounter !== null
       ? 'time-countdown day-counter'
       : countUp
         ? 'time-countdown count-up'
-        : 'time-countdown';
+        : timeLeft
+          ? 'time-countdown time-left'
+          : 'time-countdown';
 
   // Pieces only where a field holds a link, so every other row binds its plain string as before.
   const linked = links
@@ -1352,6 +1527,18 @@ export function renderEventContent(
     ? html`<span class="time-text">${timeValue}<span class=${countdownClass}>${countdownWords}</span></span>`
     : timeValue;
 
+  // Time left and an inline bar both end the time row only on a row under way, the one row that
+  // can have both. One box there, the words first, so on a narrow card they move to the next line
+  // together rather than leave the bar under nothing. A row with one of the two draws it as it
+  // always did, on its own.
+  const countdownWithBar = (text: unknown): TemplateResult =>
+    html`<div class="time-left-run">
+      <div class=${countdownClass}>${text}</div>
+      <div class="progress-bar">
+        <div class="progress-bar-filled" style="width: ${progressPercentage}%"></div>
+      </div>
+    </div>`;
+
   // A running event's row keeps its clock where every row has it, filled rather than outlined,
   // and reads "Now · 22:30 - 23:59" after it as one run of inline text, so it wraps as a
   // sentence on a narrow card instead of squeezing the time beside a label that holds its
@@ -1412,7 +1599,9 @@ export function renderEventContent(
                   ${allDayBadgeEl}${timeContent}
                 </div>
                 ${trailingCountdown
-                  ? html`<div class=${countdownClass}>${trailingCountdown}</div>`
+                  ? showInlineProgress
+                    ? countdownWithBar(trailingCountdown)
+                    : html`<div class=${countdownClass}>${trailingCountdown}</div>`
                   : showInlineProgress
                     ? html`
                         <div class="progress-bar">
@@ -1428,7 +1617,9 @@ export function renderEventContent(
           : // No text placement here: with `show_time: false` there is no time text to
             // fold the countdown into, so it always renders on its own.
             countdownStr
-            ? html`
+            ? showInlineProgress
+              ? html`<div class="time"><div class="time-actual"></div>${countdownWithBar(countdownText)}</div>`
+              : html`
                 <div class="time">
                   <div class="time-actual"></div>
                   <div class=${countdownClass}>${countdownText}</div>

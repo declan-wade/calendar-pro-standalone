@@ -57,9 +57,9 @@ import {
   fieldHelper,
   fieldLabel,
   parseFieldId,
-  universeIndex,
 } from './field-index';
 import * as Filter from './filter';
+import * as FullSize from './full-size';
 import { whenText } from './gates';
 import { type HaFormSchema, warmSchema } from './ha-form';
 import * as HassKey from './hass-key';
@@ -75,6 +75,7 @@ import {
   CALENDARS_BLOCK,
   ENTRY_GROUPS,
   FAMILIES,
+  FULL_SIZE_PAGES,
   type FamilyId,
   type HeadingDef,
   PAGES,
@@ -82,11 +83,13 @@ import {
   type PageId,
   STARTING_LAYOUT_BLOCK,
   WHOLE_CARD_PAGES,
+  isUnscopedPage,
   keepsNoLayoutCopy,
   placementOf,
   topicsFor,
 } from './pages';
 import { PANELS, type PanelExtra, type SchemaCtx, type SubformDef } from './panels';
+import * as Pick from './pick';
 import * as Plan from './plan';
 import * as Prefs from './prefs';
 import * as Preview from './preview';
@@ -114,6 +117,7 @@ import * as Subforms from './subforms';
 import * as Summary from './summary';
 import * as Synthetic from './synthetic';
 import * as EditorLanguages from './translations/loader';
+import { universeIndex } from './universe';
 import * as Unset from './unset';
 import * as Value from './value';
 import * as AuditView from './views/audit';
@@ -121,6 +125,7 @@ import * as CalendarView from './views/calendars';
 import * as ChipsView from './views/chips';
 import * as ColorView from './views/color';
 import * as Focus from './views/focus';
+import * as FullSizeView from './views/full-size';
 import * as HistoryView from './views/history';
 import { icon } from './views/icon';
 import { escapeAction, historyKey, inTextField } from './views/keys';
@@ -141,6 +146,7 @@ import * as WordLists from './word-lists';
 import * as Workspace from './workspace';
 import * as WriteFrames from './write-frames';
 import * as Config from '../../config/config';
+import * as Constants from '../../config/constants';
 import * as Types from '../../config/types';
 import * as ViewConfig from '../../config/view';
 import * as WeatherMigration from '../../config/weather-migration';
@@ -392,9 +398,6 @@ const START_DATE_EXPRESSION: FieldId = 'content:start_date_offset';
 
 /** Tapping an Event Opens It, which gives way to a line while another action is stored. */
 
-/** Calendar Filter: a toolbar chip, whose form is its qualifier line under the chips. */
-const LEGEND_FIELD = Chips.LEGEND_FIELD;
-
 const { WORD_LIST_FIELDS } = WordLists;
 
 /** What a color control is drawn for (`element.ts` › `_renderColor`). */
@@ -500,9 +503,43 @@ interface StatusLine {
 function isSwitchRow(field: IndexedField): boolean {
   return (
     'boolean' in field.node.selector &&
-    field.id !== LEGEND_FIELD &&
+    !Chips.isLegendField(field.id) &&
     !(field.id in Chips.CHIP_LABELS)
   );
+}
+
+/**
+ * Where a chip's state comes from, as the line under the chips groups them: stored here, set for
+ * full size, the full-size card's own default, the card's, from All Layouts, or this layout's own
+ * default; none at the default.
+ */
+type ChipSource = 'set' | 'set-full-size' | 'full-size-default' | 'card' | 'source' | 'layout';
+
+/**
+ * Where a chip's state comes from (`ChipSource`), from what `plan.ts` › `stateOf` found.
+ *
+ * @param state - The chip's state
+ * @param t - The editor's strings
+ * @returns The source, or `undefined` at the default
+ */
+function chipSource(
+  state: Plan.StateWords | undefined,
+  t: Shown.Translate,
+): ChipSource | undefined {
+  switch (state?.words?.kind) {
+    case 'from-all-layouts':
+      return 'source';
+    case 'layout-default':
+      return 'layout';
+    case 'set-full-size':
+      return 'set-full-size';
+    case 'full-size-default':
+      return 'full-size-default';
+    case 'follows-card':
+      return 'card';
+    default:
+      return Shown.stateText(state, t) === undefined ? undefined : 'set';
+  }
 }
 
 /** What a live field shows besides its control: its state words, and the line under it. */
@@ -559,6 +596,9 @@ type PlanOwner = { readonly kind: 'card' } | { readonly kind: 'entry'; readonly 
 
 const CARD: PlanOwner = { kind: 'card' };
 
+/** The toolbar's Open Full Size chip, which leads to what it opens the card with while pressed. */
+const OPEN_FULL_SIZE = 'card:toolbar.overlay' as FieldId;
+
 /** Below this width of its own, the editor draws its narrow layout. */
 const NARROW_WIDTH = 440;
 
@@ -583,6 +623,17 @@ export class CalendarCardProEditor extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    // Back from the code editor, which Home Assistant opens by removing the editor and closes by
+    // putting it back without a new configuration: Lit draws a reattached element only when
+    // asked, and `updated` is where the editor writes an upgrade the code editor's YAML needs,
+    // watches its sizes and shows the layout it edits in the preview.
+    if (this.hasUpdated) this.requestUpdate();
+    // Back from the code editor with the warm-up still drawn, or drawn while it was away: it is
+    // searched again, afresh.
+    if (this._warmKey) void this._finishWarmUp(this._endWarmUp());
+    // Back from the code editor, Home Assistant's calendar colors are watched again at once,
+    // where a control already asked for them.
+    this._holdRegistry();
     if (typeof ResizeObserver === 'undefined') return;
     this._widthObserver ??= new ResizeObserver(() => {
       const root = this.renderRoot.querySelector('.card-config');
@@ -618,16 +669,18 @@ export class CalendarCardProEditor extends LitElement {
     // that has not been made, so the preview is never what is kept.
     this._cancelSplit(false);
     awaitingConditionsEditor.delete(this);
+    // The warm-up's search ends here, and starts again should the editor come back.
+    this._endWarmUp();
     this._drag?.cancel();
     this._endPick(false);
     clearTimeout(this._pickRetry);
     this._pickRetry = undefined;
     // The code editor keeps the preview, which goes back to the layout the card opens in.
     this._scopePreview.sync(undefined);
-    // The last editor or card out closes the registry subscription (`entity-colors.ts`).
+    // The last editor or card out closes the registry subscription (`entity-colors.ts`). What a
+    // control asked for is kept, for when the editor comes back (`_holdRegistry`).
     if (this._registryHeld) EntityColors.releaseEntityColors(this._registryChanged);
     this._registryHeld = false;
-    this._registryWanted = false;
   }
 
   /**
@@ -739,7 +792,8 @@ export class CalendarCardProEditor extends LitElement {
    * warm-up held through to its end is not held again, unless what it read has moved since
    * (`_finishWarmUp`). It is drawn away once nothing below it waits on a definition, or after ten
    * searches or ten seconds. A later render warms whatever a switched layout, an opened gate, a
-   * cleared filter or a new value newly needs.
+   * cleared filter or a new value newly needs. Its search ends as the editor is removed, none starts
+   * while it is away, and one starts again should it come back from the code editor.
    *
    * It is a child of the editor's own element, which its shadow root never slots, so it is never
    * laid out, painted or exposed; it is inert and `aria-hidden` besides, and no `value-changed` or
@@ -793,12 +847,7 @@ export class CalendarCardProEditor extends LitElement {
     this._syncPick();
     this._greet();
     this._scopePreview.sync(this._previewedScope());
-    // Home Assistant's calendar colors, read through the card's own module once an entry's color
-    // control describes one, and watched while this editor is open.
-    if (this._registryWanted && !this._registryHeld && this.hass) {
-      this._registryHeld = true;
-      EntityColors.ensureEntityColors(this.hass, this._registryChanged);
-    }
+    this._holdRegistry();
     if (!this._drawn) return;
     // Every key the drawn forms hold, held or not: `warmSchema` asks about each one it meets.
     const drawn = new Set<string>();
@@ -820,8 +869,8 @@ export class CalendarCardProEditor extends LitElement {
     }
     this._warmKey = key;
     this._warmData = data;
-    // Each warm-up a run of its own, so that an earlier one's search cannot end it.
-    const run = ++this._warmRun;
+    // Each warm-up a run of its own, which ends an earlier one's search so it cannot end this one.
+    const run = this._endWarmUp();
     // Asked for only by a condition's editor, so only while a condition is held.
     const calendar = this._drawnConditions.get(held[0]!)!;
     renderInto(
@@ -852,7 +901,9 @@ export class CalendarCardProEditor extends LitElement {
         : nothing,
       this,
     );
-    if (key) void this._finishWarmUp(run);
+    // Searched only while attached: a form drawn while the editor is removed draws nothing, so a
+    // search would find nothing missing. One drawn meanwhile is searched once it is back.
+    if (key && this.isConnected) void this._finishWarmUp(run);
   }
 
   /**
@@ -863,7 +914,8 @@ export class CalendarCardProEditor extends LitElement {
    * after each render it is searched, through every shadow root, for elements not defined yet
    * (`undefinedBelow`), and their definitions awaited, until a search finds none. After
    * `WARM_UP_ROUNDS` searches or `WARM_UP_MS` it is drawn away regardless. A run a later warm-up
-   * has replaced stops there, whatever it held.
+   * has replaced, or the editor's removal has ended (`_endWarmUp`), stops there, whatever it held,
+   * and searches nothing more; an editor put back is searched again (`connectedCallback`).
    *
    * What it held is then not held again while what it read stays as it was: for a value, Home
    * Assistant's services and the attributes of each entity the value names, which its service
@@ -876,14 +928,21 @@ export class CalendarCardProEditor extends LitElement {
     const deadline = Date.now() + WARM_UP_MS;
     for (let round = 0; round < WARM_UP_ROUNDS; round++) {
       await new Promise((resolve) => setTimeout(resolve));
+      // Ended before it searches: a removed editor's page may be gone by now.
+      if (run !== this._warmRun) return;
       const missing = undefinedBelow(this);
-      if (run !== this._warmRun || missing.size === 0 || Date.now() >= deadline) break;
+      if (missing.size === 0 || Date.now() >= deadline) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let wake: (() => void) | undefined;
       await Promise.race([
         Promise.all([...missing].map((tag) => customElements.whenDefined(tag))),
-        new Promise((resolve) => setTimeout(resolve, deadline - Date.now())),
+        new Promise((resolve) => (timer = setTimeout(resolve, deadline - Date.now()))),
+        new Promise<void>((resolve) => (this._warmWake = wake = resolve)),
       ]);
+      clearTimeout(timer);
+      if (this._warmWake === wake) this._warmWake = undefined;
+      if (run !== this._warmRun) return;
     }
-    if (run !== this._warmRun) return;
     const values = this._warmData;
     for (const held of this._warmKey.split('\n')) {
       // Every string the value holds, as JSON visits it, read as an entity id.
@@ -901,6 +960,20 @@ export class CalendarCardProEditor extends LitElement {
     }
     this._warmKey = '';
     renderInto(nothing, this);
+  }
+
+  /**
+   * Ends the warm-up's search, waking it where it waits, and counts a new run: a later warm-up's,
+   * or none while the editor is removed. Nothing else cancels the search's timer, which can outlive
+   * the page it searches, as a test file's page does: a search left waiting would hold the editor
+   * for up to `WARM_UP_MS`, then search a page that may be gone (`_finishWarmUp`).
+   *
+   * @returns The new run
+   */
+  private _endWarmUp(): number {
+    this._warmWake?.();
+    this._warmWake = undefined;
+    return ++this._warmRun;
   }
 
   @property({ attribute: false }) hass?: Types.Hass;
@@ -984,9 +1057,10 @@ export class CalendarCardProEditor extends LitElement {
 
   /**
    * Calendar Filter's form last named this session, by the YAML the editor holds or by its
-   * qualifier line, which pressing its chip on writes; Menu, the default, until one is named.
+   * qualifier line, which pressing its chip on writes; Menu, the default, until one is named. The
+   * card's own and the full-size card's are remembered apart, by their chip's field.
    */
-  private _legendForm?: Types.ToolbarLegendMode;
+  private _legendForms = new Map<FieldId, Types.ToolbarLegendMode>();
 
   /** Draws the preview in the layout being edited (`views/scope-preview.ts`). */
   private _scopePreview = new ScopePreview(() => PickView.findPreviewCard(this), this);
@@ -1077,7 +1151,11 @@ export class CalendarCardProEditor extends LitElement {
   /** The color control open, by owner and field (`_colorKey`). */
   @state() private _openColor?: string;
 
-  /** Whether an entry's color control has described Home Assistant's color for its calendar. */
+  /**
+   * Whether a control has described Home Assistant's color for a calendar: an entry's color
+   * control, or a calendar's dot on the overview. Kept while the editor is away, for when it
+   * comes back.
+   */
   private _registryWanted = false;
 
   /** Whether this editor is subscribed to Home Assistant's calendar colors. */
@@ -1085,6 +1163,19 @@ export class CalendarCardProEditor extends LitElement {
 
   /** Draws again once Home Assistant's calendar colors move. */
   private _registryChanged = (): void => this.requestUpdate();
+
+  /**
+   * Watches Home Assistant's calendar colors, read through the card's own module, once a control
+   * has described one, and only while the editor is attached. Home Assistant keeps the editor while
+   * its code editor is open and still hands it every `hass` and every valid edit, so it renders
+   * while away: subscribing then would hold the registry open for an editor nobody may bring back.
+   * It is taken again as the editor comes back (`connectedCallback`).
+   */
+  private _holdRegistry(): void {
+    if (!this._registryWanted || this._registryHeld || !this.hass || !this.isConnected) return;
+    this._registryHeld = true;
+    EntityColors.ensureEntityColors(this.hass, this._registryChanged);
+  }
 
   /**
    * The action strip open: a row's, `entry:<key>` or `calendar:<entity id>`, which travels with
@@ -1187,8 +1278,11 @@ export class CalendarCardProEditor extends LitElement {
   /** The values the warm-up holds, by key (`warmSchema`). */
   private _warmData: Record<string, unknown> = {};
 
-  /** Which warm-up was drawn last, counted (`_finishWarmUp`). */
+  /** Which warm-up search is current, counted: a later one, or the editor's removal, ends it. */
   private _warmRun = 0;
+
+  /** Wakes the warm-up search waiting on definitions, should it be ended (`_endWarmUp`). */
+  private _warmWake?: () => void;
 
   /**
    * What a warm-up held through to its end, which is not held again, each with whether what it
@@ -1225,7 +1319,7 @@ export class CalendarCardProEditor extends LitElement {
     if (qualified !== undefined) return qualified;
     const searched = this._searchFrom && Navigation.routeScope(this._searchFrom.nav.route);
     if (route.kind === 'overview' && searched !== undefined) return searched;
-    if (route.kind === 'page' && WHOLE_CARD_PAGES.has(route.page)) return 'shared';
+    if (route.kind === 'page' && isUnscopedPage(route.page)) return 'shared';
     return this._viewForConfig(this._config!);
   }
 
@@ -1269,7 +1363,8 @@ export class CalendarCardProEditor extends LitElement {
    * The layout the preview draws where the editor is: the one being edited, or, on Whole Card's
    * pages, which edit in the shared scope, the layout the card opens in, as the preview shows it.
    * On Stored Settings, the scope of the line being changed in place, as `_previewedScope` draws
-   * it. A topic opened from there opens under it.
+   * it; on Full-Size Settings, the layout the card opens full size in. A topic opened from there
+   * opens under it.
    */
   private get _layoutInView(): Workspace.EditorWorkspace {
     const route = this._nav.route;
@@ -1277,7 +1372,10 @@ export class CalendarCardProEditor extends LitElement {
     if ((route.kind === 'audit' || route.kind === 'notices') && edited !== undefined) {
       return edited;
     }
-    const whole = route.kind === 'page' && WHOLE_CARD_PAGES.has(route.page);
+    if (route.kind === 'page' && FULL_SIZE_PAGES.has(route.page)) {
+      return FullSize.fullSizePreview(this._rawConfig).view;
+    }
+    const whole = route.kind === 'page' && isUnscopedPage(route.page);
     return whole ? this._viewForConfig(this._config!) : this._workspace;
   }
 
@@ -1293,7 +1391,7 @@ export class CalendarCardProEditor extends LitElement {
     route: Navigation.Route,
     scope: Workspace.EditorWorkspace = this._layoutInView,
   ): Navigation.Route {
-    if (route.kind !== 'page' || WHOLE_CARD_PAGES.has(route.page)) return route;
+    if (route.kind !== 'page' || isUnscopedPage(route.page)) return route;
     const under = route.scope ?? scope;
     // A topic the scope has no page for, as Layout Defaults has no Weather, opens under the
     // layout the card opens in.
@@ -1307,14 +1405,21 @@ export class CalendarCardProEditor extends LitElement {
    * That is the scope, on the overview and on every page; on Stored Settings, the layout of
    * the line being edited in place, and the card as it opens while none is. Quick Setup and Split
    * preview their own answers, and All Layouts is no layout of its own, so it previews the card as
-   * it opens, with every layout's own values.
+   * it opens, with every layout's own values. Full-Size Settings previews the card as full size
+   * opens it, while that page is open and only then: a search's results, a page reached from them
+   * and every other place show the card as it opens.
    *
    * @returns The layout and the configuration it is laid over, or `undefined`
    */
   private _previewedScope(): ScopePreviewWant | undefined {
     if (!this._config) return undefined;
     if (this._quickSetup !== undefined || this._split !== undefined) return undefined;
-    const kind = this._nav.route.kind;
+    const route = this._nav.route;
+    if (route.kind === 'page' && FULL_SIZE_PAGES.has(route.page)) {
+      const { view, config } = FullSize.fullSizePreview(this._rawConfig);
+      return { view, config, authored: this._rawConfig, fullSize: true };
+    }
+    const kind = route.kind;
     const edited =
       kind === 'audit' || kind === 'notices'
         ? (this._auditEdit?.group.workspace ?? 'shared')
@@ -1353,7 +1458,9 @@ export class CalendarCardProEditor extends LitElement {
    * @returns The sentence, or `undefined` where the preview shows the card as it opens
    */
   private _previewSentence(ctx: SchemaCtx): string | undefined {
-    const previewed = this._previewedScope()?.view;
+    const scope = this._previewedScope();
+    if (scope?.fullSize) return this._string(ctx, 'full_size.preview');
+    const previewed = scope?.view;
     if (previewed === undefined) return undefined;
     return this._string(ctx, 'settings_for.preview', {
       layout: this._layoutTitle(previewed, ctx),
@@ -2298,6 +2405,18 @@ export class CalendarCardProEditor extends LitElement {
   }
 
   /**
+   * Where a part opens: where the part map says, or, while the preview draws the card as full size
+   * opens it, the full-size card's own Toolbar for a part of its toolbar (`pick.ts` ›
+   * `fullSizeTarget`).
+   *
+   * @param part - The part
+   * @returns Where it opens
+   */
+  private _pickTarget(part: PickView.PickedPart): Pick.PickTarget {
+    return this._previewedScope()?.fullSize ? Pick.fullSizeTarget(part.target) : part.target;
+  }
+
+  /**
    * What a part opens, in words: "Events › Location", or the calendar a legend chip names.
    *
    * @param part - The part
@@ -2305,7 +2424,7 @@ export class CalendarCardProEditor extends LitElement {
    */
   private _pickName(part: PickView.PickedPart): string {
     const ctx = this._ctx;
-    const target = part.target;
+    const target = this._pickTarget(part);
     if ('calendar' in target) {
       return this._calendarName(part.element.getAttribute('data-calendar') ?? '');
     }
@@ -2327,7 +2446,7 @@ export class CalendarCardProEditor extends LitElement {
   private _pickPart(part: PickView.PickedPart): void {
     const ctx = this._ctx;
     const label = this._pickName(part);
-    const target = part.target;
+    const target = this._pickTarget(part);
     this._endPick(false);
     let route: Navigation.Route;
     let heading: string | undefined;
@@ -2750,13 +2869,25 @@ export class CalendarCardProEditor extends LitElement {
     const typed = moved && ('text' in moved.node.selector || 'number' in moved.node.selector);
     const cleared =
       moved && path ? this._clearedSelect(frame, moved, path, incoming, focusKey) : undefined;
+    const kept =
+      frame.owner.kind === 'card' && path !== undefined
+        ? this._fullSizeLayoutsKept(path, incoming)
+        : undefined;
     this._commit(
       label,
       // By owner as well: two entries' pages give the same field the same focus key.
       typed
         ? `${WriteFrames.ownerKey(frame.owner)}|${focusKey}|${path!.join('.')}|${frame.workspace}`
         : undefined,
-      cleared ? () => this._applyReset(cleared, []) : () => this._writeOwned(frame, incoming),
+      cleared
+        ? () => this._applyReset(cleared, [])
+        : () => {
+            this._writeOwned(frame, incoming);
+            // After the layout: the list's form counts the layout opened in as offered.
+            if (kept !== undefined) {
+              this._writeFieldValue(WriteFrames.CARD_OWNER, Chips.FULL_SIZE_LAYOUTS_FIELD, kept);
+            }
+          },
       focusKey,
     );
     // A setting edited this session stays where it is, even once its value is cleared: a box
@@ -2766,6 +2897,27 @@ export class CalendarCardProEditor extends LitElement {
       const added = frame.owner.kind === 'entry' ? `entry:${frame.owner.key}:${id}` : id;
       if (!this._added.has(added)) this._added = new Set([...this._added, added]);
     }
+  }
+
+  /**
+   * The list of layouts the full-size card's switcher keeps beside a change of the layout it opens
+   * in, where the list stored would otherwise leave it offering one, as Starting Layout keeps the
+   * card's own (`chips.ts` › `layoutsKeptOnStart`), so the two are written as one step.
+   *
+   * @param path - The data path of the field that moved, its name last
+   * @param incoming - The form's whole data, as it sent it
+   * @returns The list to write beside it, or `undefined` where none is needed
+   */
+  private _fullSizeLayoutsKept(
+    path: ReadonlyArray<string>,
+    incoming: Record<string, unknown>,
+  ): Types.EffectiveView[] | undefined {
+    if (path.join('.') !== `${FullSize.FULL_SIZE_KEY}.view`) return undefined;
+    const to = Routing.atPath(incoming, [FullSize.FULL_SIZE_KEY], 'view');
+    const view = ViewConfig.VIEWS.find((each) => each === to);
+    if (view === undefined) return undefined;
+    const before = FullSize.fullSizeToolbarConfig(this._config!.toolbar, this._config!.overlay);
+    return Chips.layoutsKeptOnStart(before, before.view as Types.EffectiveView, view);
   }
 
   /**
@@ -2919,7 +3071,9 @@ export class CalendarCardProEditor extends LitElement {
     workspace?: Workspace.EditorWorkspace,
   ): void {
     if (!this._config) return;
-    const ctx = this._ctx;
+    // Built in the scope the control was drawn for: a field the starting layout does not offer,
+    // as Countdown on a card starting in Month, is still that scope's to write.
+    const ctx = workspace === undefined ? this._ctx : this._ctxIn(workspace);
     const ids = Object.keys(values);
     const fields = ids.map((id) => this._fieldOf(owner, id, ctx));
     if (!fields.every((field): field is WriteFrames.WrittenField => field !== undefined)) return;
@@ -3060,9 +3214,19 @@ export class CalendarCardProEditor extends LitElement {
    */
   private _adopt(raw: object, merged?: object): void {
     this._rawConfig = structuredClone(raw) as Record<string, unknown>;
-    // A form of Calendar Filter's the YAML names is one named this session, for its chip.
-    const legend = (this._rawConfig.toolbar as { legend?: unknown } | undefined)?.legend;
-    if (legend === 'menu' || legend === 'chips') this._legendForm = legend;
+    // A form of Calendar Filter's the YAML names is one named this session, for its chip: the
+    // card's own, and the full-size card's under `overlay:`.
+    const toolbars: ReadonlyArray<readonly [FieldId, unknown]> = [
+      [Chips.LEGEND_FIELD, this._rawConfig.toolbar],
+      [
+        Chips.FULL_SIZE_LEGEND_FIELD,
+        (this._rawConfig.overlay as { toolbar?: unknown } | undefined)?.toolbar,
+      ],
+    ];
+    for (const [id, toolbar] of toolbars) {
+      const legend = (toolbar as { legend?: unknown } | undefined)?.legend;
+      if (legend === 'menu' || legend === 'chips') this._legendForms.set(id, legend);
+    }
     this._config = {
       ...Config.DEFAULT_CONFIG,
       ...((merged ?? this._rawConfig) as Types.Config),
@@ -3141,9 +3305,9 @@ export class CalendarCardProEditor extends LitElement {
     const composed =
       field.id === START_DATE_FIELD
         ? this._renderStartDate(field, ctx, show)
-        : field.id === Chips.SWITCHER_LAYOUTS_FIELD
+        : Chips.isSwitcherLayoutsField(field.id)
           ? this._renderSwitcherLayouts(field, ctx, show)
-          : field.id === LEGEND_FIELD
+          : Chips.isLegendField(field.id)
             ? this._renderLegendAlone(field, ctx, show)
             : field.id in Chips.CHIP_LABELS
               ? this._renderLoneChip(field, ctx)
@@ -3851,17 +4015,15 @@ export class CalendarCardProEditor extends LitElement {
         this._added = new Set([...this._added, key]);
       },
     }));
-    // A calendar's setting whose helper explains one of its values shows it only for that value.
-    const helpedValue =
-      owner.kind === 'entry' ? Entities.HELPER_FOR_VALUE[parseFieldId(field.id).name] : undefined;
-    const entryValue =
-      owner.kind === 'entry'
-        ? Entities.toEntityFormData(this._entryOf(owner.key) ?? '', this._config!.entities ?? [])[
-            parseFieldId(field.id).name
-          ]
-        : undefined;
+    // A calendar's setting whose helper explains one value of a setting shows it only for that value.
     const helper =
-      helpedValue === undefined || entryValue === helpedValue ? fieldHelper(field, ctx) : undefined;
+      owner.kind !== 'entry' ||
+      Entities.showsHelper(
+        parseFieldId(field.id).name,
+        Entities.toEntityFormData(this._entryOf(owner.key) ?? '', this._config!.entities ?? []),
+      )
+        ? fieldHelper(field, ctx)
+        : undefined;
     const helpId = `help-${key.replace(/[^\w-]/g, '_')}`;
     const helpOpen = this._helpOpen.has(key);
     const isSwitch = isSwitchRow(field);
@@ -3901,6 +4063,7 @@ export class CalendarCardProEditor extends LitElement {
           (k, values) => this._string(ctx, k, values),
           (name) => this._string(ctx, name),
           this._todayTile(),
+          ctx,
         ));
     const family =
       typeof appearance === 'object' && 'family' in appearance ? appearance.family : undefined;
@@ -4213,7 +4376,9 @@ export class CalendarCardProEditor extends LitElement {
       const helperKey = heading.helperKeyByView?.[ctx.view] ?? heading.helperKey;
       const helper = helperKey === undefined ? undefined : this._string(ctx, helperKey);
       const crossLink =
-        this._crossLink(heading, ctx) ?? this._pointer(heading, owner, ctx, labelOf);
+        this._crossLink(heading, ctx) ??
+        this._pointer(heading, owner, ctx, labelOf) ??
+        this._fullSizeLink(heading, ctx);
       // One line per condition the stored values of settings not in use wait on.
       const byWhen = new Map<string, { names: string[]; held: number }>();
       for (const each of plan.inactive) {
@@ -5031,6 +5196,7 @@ export class CalendarCardProEditor extends LitElement {
         (k, values) => this._string(ctx, k, values),
         (name) => this._string(ctx, name),
         this._todayTile(),
+        this._ctxIn('shared'),
       );
     const whole = this._string(ctx, 'state.whole_card');
     const focusKey = `reference:${field.id}`;
@@ -5724,6 +5890,165 @@ export class CalendarCardProEditor extends LitElement {
   }
 
   /**
+   * Full Size, a section of its own between Layouts and More: one row opening the Full-Size
+   * Settings page, its line saying what the page holds, as every other row's does.
+   *
+   * @param ctx - Schema context
+   * @returns The section
+   */
+  private _renderFullSizeSection(ctx: SchemaCtx): TemplateResult {
+    const page = PAGES.find((each) => FULL_SIZE_PAGES.has(each.id))!;
+    return Overview.rowGroup(this._string(ctx, 'overview.full_size'), [
+      Overview.navRow(
+        {
+          key: `nav:${page.id}`,
+          iconPath: page.iconPath,
+          title: this._pageTitle(page, ctx),
+          summary: this._string(ctx, page.descriptionKey),
+        },
+        () => this._open({ kind: 'page', page: page.id }, `nav:${page.id}`),
+      ),
+    ]);
+  }
+
+  /**
+   * A line leading to the Full-Size Settings page, saying what the card opens with: "Opens full
+   * size in Grid, 7 days: Full-Size Settings".
+   *
+   * @param key - Its `data-focus` key, which Back returns focus to
+   * @param ctx - Schema context
+   * @returns The link
+   */
+  private _fullSizeLinkTo(key: string, ctx: SchemaCtx): PageView.CrossLink {
+    const page = PAGES.find((each) => FULL_SIZE_PAGES.has(each.id))!;
+    const { view, days } = FullSize.fullSizeSummary(this._rawConfig);
+    const layout = this._layoutTitle(view, ctx);
+    const count =
+      days === 1
+        ? this._string(ctx, 'full_size.days_one')
+        : this._string(ctx, 'full_size.days', { count: days });
+    return {
+      text:
+        view === 'month'
+          ? this._string(ctx, 'full_size.link_month', { layout })
+          : this._string(ctx, 'full_size.link', { layout, days: count }),
+      // The page's title alone, which names full size itself, so the link reads the same wherever
+      // the overview puts its row.
+      label: this._pageTitle(page, ctx),
+      key,
+      onOpen: () => this._open({ kind: 'page', page: page.id }, key, 'cross-link'),
+    };
+  }
+
+  /**
+   * Taps' line leading to the Full-Size Settings page, while the card's tap or hold opens it.
+   *
+   * @param heading - The heading
+   * @param ctx - Schema context
+   * @returns The link, or `undefined` where the heading draws none or nothing opens it
+   */
+  private _fullSizeLink(heading: HeadingDef, ctx: SchemaCtx): PageView.CrossLink | undefined {
+    if (!heading.extras?.includes('full-size-link')) return undefined;
+    const opens = (action: unknown): boolean =>
+      Helpers.isConfigBlock(action) && action.action === Constants.OVERLAY_ACTION;
+    const config = this._config!;
+    if (!opens(config.tap_action) && !opens(config.hold_action)) return undefined;
+    return this._fullSizeLinkTo('xlink:full_size', ctx);
+  }
+
+  /**
+   * What `overlay:` holds beyond the Full-Size Settings page's own settings (`audit.ts` ›
+   * `fullSizeLines`), a row each: the setting and its value, "Days To Show in Grid" for a layout's
+   * own, the YAML path where no setting writes it, and Remove, one undo step. Nothing where the
+   * block holds nothing else, so its heading is not drawn.
+   *
+   * @param ctx - Schema context
+   * @returns The rows, or nothing
+   */
+  private _renderFullSizeLines(ctx: SchemaCtx): unknown {
+    const t = this._t(ctx);
+    const lines = Audit.fullSizeLines(this._rawConfig.overlay, this._config!);
+    if (lines.length === 0) return nothing;
+    return lines.map((line, at) => {
+      const { label, value } = this._fullSizeLineWords(line, line, ctx);
+      const next = lines[at + 1] ?? lines[at - 1];
+      return keyed(
+        line.text,
+        FullSizeView.fullSizeRow({
+          path: line.text,
+          label,
+          value,
+          yaml: this._prefs.yaml ? line.text : undefined,
+          remove: {
+            label: t('reset.remove'),
+            name: t('history.remove', { name: label }),
+            focus: `full-size:remove:${line.text}`,
+            kind: 'remove',
+            onPress: () => this._removeFullSizeLine(line.path, label, next?.text),
+          },
+        }),
+      );
+    });
+  }
+
+  /**
+   * A line of `overlay:` beyond Full-Size Settings' own, as that page and Stored Settings word it:
+   * the card's setting for its option, "First Hour in Grid" for a layout's own, else its path
+   * inside `overlay:`; its value as the setting's control words it, else as YAML.
+   *
+   * @param line - The line: its path text and value
+   * @param by - The card's field for its option and the layout whose block holds it, where known
+   * @param ctx - Schema context
+   * @returns Its label and value
+   */
+  private _fullSizeLineWords(
+    line: Pick<Audit.AuditLine, 'text' | 'value'>,
+    by: { readonly field?: FieldId; readonly view?: Types.EffectiveView },
+    ctx: SchemaCtx,
+  ): { label: string; value: string } {
+    const t = this._t(ctx);
+    const field =
+      by.field === undefined
+        ? undefined
+        : (universeIndex(ctx.language, by.view ?? 'shared').fields.get(by.field) ??
+          Audit.anyField(by.field, ctx.language));
+    const own = line.text.slice(`${FullSize.FULL_SIZE_KEY}.`.length);
+    const name = field === undefined ? own : fieldLabel(field, ctx.language);
+    const label =
+      by.view === undefined || field === undefined
+        ? name
+        : t('audit.in_layout', { label: name, layout: this._layoutName(ctx)(by.view) });
+    const value =
+      field === undefined
+        ? Audit.plainValue(line.value)
+        : Audit.outsideOptions(field.node, line.value)
+          ? t('value.from_yaml', { value: String(line.value) })
+          : this._auditWord(field, line.value, ctx);
+    return { label, value };
+  }
+
+  /**
+   * Removes one line of `overlay:`, as one undo step, so the card opened full size takes the
+   * card's own again. Focus moves to the next line's Remove, else to the page's first heading.
+   *
+   * @param path - The line's path, `overlay` first
+   * @param label - The setting, as its row names it
+   * @param next - The YAML path of the line that takes focus, where one is left
+   */
+  private _removeFullSizeLine(path: ReadonlyArray<string>, label: string, next?: string): void {
+    const ctx = this._ctx;
+    this._commit(this._string(ctx, 'history.remove', { name: label }), undefined, () =>
+      this._applyReset({ kind: 'path', path }, []),
+    );
+    this._say(this._string(ctx, 'status.removed', { name: label }));
+    this._focusSoon([
+      ...(next === undefined ? [] : [Focus.byFocusKey(`full-size:remove:${next}`)]),
+      '.page-group[data-heading="heading.full_size_opens"] .heading',
+      '.page-title',
+    ]);
+  }
+
+  /**
    * Writes the layout the card opens in, with the switcher's list it keeps, as one step.
    *
    * @param ctx - Schema context
@@ -5850,7 +6175,7 @@ export class CalendarCardProEditor extends LitElement {
         const words = this.hass?.localize?.(key);
         return typeof words === 'string' && words !== '' && words !== key
           ? words
-          : this._string(ctx, 'day_tap_action_mode.option.none.label');
+          : this._string(ctx, 'value.nothing');
       }
       const action = Helpers.isConfigBlock(value) ? value.action : undefined;
       if (typeof action !== 'string') return undefined;
@@ -5972,7 +6297,7 @@ export class CalendarCardProEditor extends LitElement {
       wholeRows,
       html`<p class="hint frame-hint">${t('overview.whole_card.hint')}</p>`,
     )}
-    ${this._renderLayouts(ctx, chassis)}
+    ${this._renderLayouts(ctx, chassis)} ${this._renderFullSizeSection(ctx)}
     ${Overview.rowGroup(t('overview.more'), [
       Overview.navRow(
         {
@@ -6510,7 +6835,11 @@ export class CalendarCardProEditor extends LitElement {
       { card: this._formData() },
       (field, show) => this._renderField(field, ctx, show),
       (heading) =>
-        heading.extras?.includes('own-buttons') ? this._renderToolbarButtons(ctx) : nothing,
+        heading.extras?.includes('own-buttons')
+          ? this._renderToolbarButtons(ctx)
+          : heading.extras?.includes('full-size-lines')
+            ? this._renderFullSizeLines(ctx)
+            : nothing,
     );
     if (page.id === 'size_spacing') {
       const layout = PANELS.find((panel) => panel.id === 'layout')!;
@@ -6554,10 +6883,13 @@ export class CalendarCardProEditor extends LitElement {
         typeof appearance === 'object' && 'chips' in appearance && appearance.chips === kind,
     );
     // The chips by where their state comes from: stored here, from All Layouts, this layout's own
-    // default. A chip a layout defaults otherwise reads as wrongly off without its fact.
-    const sources = new Map<'set' | 'source' | 'layout', string[]>();
+    // default. A chip a layout defaults otherwise reads as wrongly off without its fact. The
+    // full-size card's are set for full size, its own default, or the card's.
+    const sources = new Map<ChipSource, string[]>();
     // The chips stored here, which the group's one Reset resets.
     const stored: IndexedField[] = [];
+    // The parts each calendar storing its own shows otherwise, by its key.
+    const overridden = new Map<number, string[]>();
     const chips = placed.flatMap(([id, appearance]): ChipsView.ChipModel[] => {
       if (!Chips.inScope(id, workspace)) return [];
       const field = present.get(id);
@@ -6585,14 +6917,7 @@ export class CalendarCardProEditor extends LitElement {
       const state = Plan.stateOf(field, pctx);
       const stateKind = state?.words?.kind;
       const words = stateKind === 'layout-default' ? t('state.default') : Shown.stateText(state, t);
-      const where =
-        stateKind === 'from-all-layouts'
-          ? 'source'
-          : stateKind === 'layout-default'
-            ? 'layout'
-            : words === undefined
-              ? undefined
-              : 'set';
+      const where = chipSource(state, t);
       // Each part says whether it is on, so where its state comes from never reads as "on".
       const named = t('chip.part_state', {
         part: label(id),
@@ -6600,6 +6925,9 @@ export class CalendarCardProEditor extends LitElement {
       });
       if (where !== undefined) sources.set(where, [...(sources.get(where) ?? []), named]);
       if (this._resetActionOf(id, appearance, pctx, CARD) !== undefined) stored.push(field);
+      for (const key of state?.calendars ?? []) {
+        overridden.set(key, [...(overridden.get(key) ?? []), label(id)]);
+      }
       return [
         {
           id,
@@ -6617,7 +6945,7 @@ export class CalendarCardProEditor extends LitElement {
                 this._writeFieldValue(
                   WriteFrames.CARD_OWNER,
                   id,
-                  Chips.pressValue(id, pressed, this._legendForm),
+                  Chips.pressValue(id, pressed, this._legendForms.get(id)),
                 ),
               `field:${id}`,
             ),
@@ -6628,16 +6956,7 @@ export class CalendarCardProEditor extends LitElement {
     // The qualifier lines' fields stored here are part of the group's facts and its one Reset.
     const qualifiers = kind === 'toolbar' ? this._qualifierFields(heading, present) : [];
     for (const field of qualifiers) {
-      const state = Plan.stateOf(field, pctx);
-      const stateKind = state?.words?.kind;
-      const where =
-        stateKind === 'from-all-layouts'
-          ? 'source'
-          : stateKind === 'layout-default'
-            ? 'layout'
-            : Shown.stateText(state, t) === undefined
-              ? undefined
-              : 'set';
+      const where = chipSource(Plan.stateOf(field, pctx), t);
       const named = fieldLabel(field, ctx.language);
       if (where !== undefined) sources.set(where, [...(sources.get(where) ?? []), named]);
       if (this._resetActionOf(field.id, Plan.appearanceOf(field.id)!, pctx, CARD) !== undefined) {
@@ -6657,30 +6976,42 @@ export class CalendarCardProEditor extends LitElement {
             })
         : [];
     // In the order a setting's facts take: stored here, then where the rest come from.
-    const order = ['set', 'source', 'layout'] as const;
+    const order: ReadonlyArray<ChipSource> = [
+      'set',
+      'set-full-size',
+      'full-size-default',
+      'card',
+      'source',
+      'layout',
+    ];
+    const pair = (label: string, names: ReadonlyArray<string>): string =>
+      t('summary.pair', { label: t(label), value: names.join(', ') });
     const facts: Shown.Fact[] = order
       .filter((where) => sources.has(where))
       .map((where) => [where, sources.get(where)!] as const)
-      .map(([where, names]) =>
-        where === 'set'
-          ? { kind: 'set', text: t('chip.chosen_here', { names: names.join(', ') }) }
-          : where === 'source'
-            ? {
-                kind: 'source',
-                text: t('summary.pair', {
-                  label: t('state.from_all_layouts'),
-                  value: names.join(', '),
-                }),
-              }
-            : {
-                kind: 'layout',
-                view,
-                text:
-                  view === undefined
-                    ? t('summary.pair', { label: t('state.default'), value: names.join(', ') })
-                    : t('state.layout_default', { layout: layout(view), value: names.join(', ') }),
-              },
-      );
+      .map(([where, names]): Shown.Fact => {
+        switch (where) {
+          case 'set':
+            return { kind: 'set', text: t('chip.chosen_here', { names: names.join(', ') }) };
+          case 'set-full-size':
+            return { kind: 'set', text: pair('state.set_full_size', names) };
+          case 'full-size-default':
+            return { kind: 'source', text: pair('state.full_size_default', names) };
+          case 'card':
+            return { kind: 'source', text: pair('state.from_card', names) };
+          case 'source':
+            return { kind: 'source', text: pair('state.from_all_layouts', names) };
+          case 'layout':
+            return {
+              kind: 'layout',
+              view,
+              text:
+                view === undefined
+                  ? pair('state.default', names)
+                  : t('state.layout_default', { layout: layout(view), value: names.join(', ') }),
+            };
+        }
+      });
     const action = kind === 'parts' ? t('reset.parts') : t('reset.controls');
     const names = stored.map((field) =>
       field.id in Chips.CHIP_LABELS ? label(field.id) : fieldLabel(field, ctx.language),
@@ -6703,14 +7034,37 @@ export class CalendarCardProEditor extends LitElement {
       chips,
       kind === 'toolbar',
     );
+    // Under the facts, as under any setting a calendar stores its own of: each such calendar, in
+    // the card's order, with the parts it sets, "Ben (Location, Countdown)", opening its page.
+    const listOrder = this._entryKeysFor((this._config!.entities ?? []).length);
+    const calendars: ShownView.FieldLine['calendars'] =
+      overridden.size === 0
+        ? undefined
+        : {
+            label: t('state.set_on_calendars'),
+            links: [...overridden]
+              .sort(([a], [b]) => listOrder.indexOf(a) - listOrder.indexOf(b))
+              .map(([key, parts]) => ({
+                label: t('chip.calendar_parts', {
+                  name: this._entryName(key),
+                  parts: parts.join(', '),
+                }),
+                focus: `calendar-link:chips:${kind}:${key}`,
+                onPress: () =>
+                  this._open({ kind: 'entry', key }, `calendar-link:chips:${kind}:${key}`),
+              })),
+          };
     const jumped = chips.some(
       ({ id }) => this._jump?.target.kind === 'field' && this._jump.target.id === id,
     );
     return html`${jumped ? this._jumpTo(ctx, group) : group}
       ${
-        facts.length > 0
-          ? html`<div class="chip-source">${ShownView.factLine(facts, actions)}</div>`
-          : ShownView.fieldLine({ notes: [], actions })
+        facts.length === 0
+          ? ShownView.fieldLine({ notes: [], actions, calendars })
+          : calendars === undefined
+            ? html`<div class="chip-source">${ShownView.factLine(facts, actions)}</div>`
+            : html`<div class="chip-source">${ShownView.factLine(facts, actions)}</div>
+                ${ShownView.fieldLine({ notes: [], actions: [], calendars })}`
       }
       ${
         absent.length > 0 && view !== undefined
@@ -6730,7 +7084,13 @@ export class CalendarCardProEditor extends LitElement {
           : nothing
       }
       <p class="hint">${t(kind === 'parts' ? 'chip.hint' : 'toolbar.controls.hint')}</p>
-      ${kind === 'toolbar' ? this._renderQualifiers(heading, ctx) : nothing}`;
+      ${kind === 'toolbar' ? this._renderQualifiers(heading, ctx) : nothing}
+      ${
+        // While Open Full Size is pressed, the line leading to what it opens the card with.
+        kind === 'toolbar' && chips.some(({ id, pressed }) => id === OPEN_FULL_SIZE && pressed)
+          ? PageView.crossLinkLine(this._fullSizeLinkTo('xlink:full_size:toolbar', ctx))
+          : nothing
+      }`;
   }
 
   /**
@@ -6766,7 +7126,7 @@ export class CalendarCardProEditor extends LitElement {
       const chip = present.get(id);
       if (chip === undefined || !(id in Chips.CHIP_LABELS)) continue;
       if (!Chips.isPressed(Routing.atPath(data, chip.dataPath, chip.node.name))) continue;
-      if (id === LEGEND_FIELD) {
+      if (Chips.isLegendField(id)) {
         lines.push(this._legendQualifier(chip, ctx));
         continue;
       }
@@ -6895,7 +7255,7 @@ export class CalendarCardProEditor extends LitElement {
       notes: [{ text: this._string(ctx, 'toolbar.legend.helper') }],
       line: show?.line,
       onPick: (next) => {
-        this._legendForm = next as Types.ToolbarLegendMode;
+        this._legendForms.set(id, next as Types.ToolbarLegendMode);
         this._commit(
           this._string(ctx, 'history.change', { setting: name }),
           undefined,
@@ -6959,7 +7319,7 @@ export class CalendarCardProEditor extends LitElement {
                 this._writeFieldValue(
                   WriteFrames.CARD_OWNER,
                   id,
-                  Chips.pressValue(id, pressed, this._legendForm),
+                  Chips.pressValue(id, pressed, this._legendForms.get(id)),
                   workspace,
                 ),
               `field:${id}`,
@@ -6976,8 +7336,9 @@ export class CalendarCardProEditor extends LitElement {
    * layout's and, beside it alone, the one other layout's stay checked, focusable and
    * `aria-disabled`, their reason after their name and read in it. A check writes the whole list
    * through `_writeFieldValue`, one undo step, so checking every layout again leaves the default.
+   * The full-size card's switcher reads the layout the full-size card opens in, and its toolbar.
    *
-   * @param field - `card:toolbar.view_switcher_layouts`
+   * @param field - `card:toolbar.view_switcher_layouts`, or the full-size card's
    * @param ctx - Schema context
    * @param show - Its state words and the line under it, where drawn alone
    * @returns The line
@@ -6992,7 +7353,13 @@ export class CalendarCardProEditor extends LitElement {
     const all = this._formDataFor(this._config!, workspace, this._pending);
     const value = Routing.atPath(all, field.dataPath, field.node.name);
     const offered: ReadonlyArray<unknown> = Array.isArray(value) ? value : [];
-    const starting = this._viewForConfig(this._config!);
+    const fullSize = Chips.isFullSizeToolbarField(id);
+    const target = fullSize
+      ? FullSize.fullSizeToolbarConfig(this._config!.toolbar, this._config!.overlay)
+      : this._config!;
+    const starting = fullSize
+      ? (target.view as Types.EffectiveView)
+      : this._viewForConfig(this._config!);
     const name = fieldLabel(field, ctx.language);
     const choices = Chips.layoutChips(offered, starting).map((chip): ChipsView.QualifierChoice => ({
       value: chip.view,
@@ -7005,11 +7372,11 @@ export class CalendarCardProEditor extends LitElement {
     }));
     // A list written by hand can offer the starting layout alone: then the switcher is on and the
     // card draws none, which the line under the checkboxes says, and the group is described by.
-    const alone = Chips.switcherAlone(this._config!, starting)
+    const alone = Chips.switcherAlone(target, starting)
       ? `alone-${id.replace(/\W/g, '-')}`
       : undefined;
     return ChipsView.qualifier({
-      qualifies: 'card:toolbar.view_switcher',
+      qualifies: fullSize ? 'actions:overlay.toolbar.view_switcher' : 'card:toolbar.view_switcher',
       field: id,
       legend: this._string(ctx, 'chip.qualifier.layouts'),
       kind: 'checkbox',
@@ -7063,11 +7430,19 @@ export class CalendarCardProEditor extends LitElement {
     const t = this._t(ctx);
     const route = this._nav.route;
     const scope = route.kind === 'page' ? route.scope : undefined;
-    const whole = WHOLE_CARD_PAGES.has(page.id) || scope === undefined;
-    const sub = whole ? t('overview.whole_card') : this._layoutTitle(scope, ctx);
-    const lead = whole
-      ? PageView.pageLine(this._string(ctx, 'value_source.card'))
-      : this._renderAlsoFor(page, scope, ctx);
+    const whole = isUnscopedPage(page.id) || scope === undefined;
+    // Full Size's page says what it is for in its note, and the overview's section in its sub-line.
+    const fullSize = FULL_SIZE_PAGES.has(page.id);
+    const sub = fullSize
+      ? t('overview.full_size')
+      : whole
+        ? t('overview.whole_card')
+        : this._layoutTitle(scope, ctx);
+    const lead = fullSize
+      ? nothing
+      : whole
+        ? PageView.pageLine(this._string(ctx, 'value_source.card'))
+        : this._renderAlsoFor(page, scope, ctx);
     const next = whole ? undefined : this._nextTopic(page.id, scope);
     return html`<div class="page" data-page=${page.id}>
       ${PageView.pageHead(
@@ -8700,14 +9075,13 @@ export class CalendarCardProEditor extends LitElement {
     );
     if (words !== undefined) return this._jumpedEntryField(ctx, key, field, words);
     const name = parseFieldId(field.id).name;
-    const helpedValue = Entities.HELPER_FOR_VALUE[name];
     const text = this._fieldText(
       slot,
       field,
       ctx,
       show?.words,
       // Behind the setting's ⓘ where its head draws one; else only for the value it explains.
-      show?.describedBy === undefined && (helpedValue === undefined || data[name] === helpedValue),
+      show?.describedBy === undefined && Entities.showsHelper(name, data),
     );
     const schema = this._intern(slot, this._yamlSchema(field, data, ctx));
     // The field's own projection of the entry's data, as a card field gets, so a write to one
@@ -8803,8 +9177,9 @@ export class CalendarCardProEditor extends LitElement {
       : undefined;
     if (conditions === undefined) {
       // Defined before this editor opens wherever Home Assistant's card editor is; should it
-      // arrive later, it takes over the YAML box then.
-      awaitConditionsEditor(this);
+      // arrive later, it takes over the YAML box then. A removed editor, which the code editor
+      // still renders, waits only once it is back (`connectedCallback`).
+      if (this.isConnected) awaitConditionsEditor(this);
       return this._renderEntryField(field, key, data, ctx, show);
     }
     const wrapper = html`<div
@@ -9224,8 +9599,10 @@ export class CalendarCardProEditor extends LitElement {
    * @returns The field
    */
   private _renderSplitLabel(session: SplitSession, part: number, ctx: SchemaCtx): TemplateResult {
-    const schema = this._intern('split.label.schema', [
-      { name: 'label', selector: { text: {} } },
+    // A label of several parts keeps a line for each, as its page does.
+    const parts = Array.isArray(session.parts[part].label);
+    const schema = this._intern(`split.label.schema.${parts ? 'parts' : 'one'}`, [
+      { name: 'label', selector: { text: parts ? { multiple: true } : {} } },
     ] as unknown as HaFormSchema[]);
     const label = this._string(ctx, 'entity.label');
     return html`<ha-form
@@ -9241,9 +9618,16 @@ export class CalendarCardProEditor extends LitElement {
         // A form a canceled run left behind may still send a change; it is not this run's.
         const current = this._split;
         if (current?.newKey !== session.newKey) return;
-        const parts = [...current.parts] as [Split.SplitPart, Split.SplitPart];
-        parts[part] = { ...parts[part], label: typeof value === 'string' ? value : '' };
-        this._splitChange({ parts });
+        const given = [...current.parts] as [Split.SplitPart, Split.SplitPart];
+        given[part] = {
+          ...given[part],
+          label: Array.isArray(value)
+            ? value.filter((entry): entry is string => typeof entry === 'string')
+            : typeof value === 'string'
+              ? value
+              : '',
+        };
+        this._splitChange({ parts: given });
       }}
     ></ha-form>`;
   }
@@ -9403,8 +9787,8 @@ export class CalendarCardProEditor extends LitElement {
           sub,
           color: this._rowColor({ entity: entityId, accent_color: given.color }),
           badge:
-            Entities.labelTypeOf(session.original) === 'text' && given.label
-              ? given.label
+            Entities.labelTypeOf(session.original) === 'text' && typeof given.label === 'string'
+              ? given.label || undefined
               : undefined,
         };
       };
@@ -9556,8 +9940,13 @@ export class CalendarCardProEditor extends LitElement {
       value,
       label: t(`entity.filter_field.option.${value}.label`),
     }));
-    const schema = this._keep('split.words.schema', ctx.language, () => [
-      { name: 'filter_field', selector: { select: { mode: 'dropdown', options } } },
+    // A blocklist makes Split ignore the choice, so the field is shown as held rather than as free.
+    const schema = this._keep('split.words.schema', [ctx.language, locked], () => [
+      {
+        name: 'filter_field',
+        selector: { select: { mode: 'dropdown', options } },
+        disabled: locked !== undefined,
+      },
       { name: 'words', selector: { text: { multiple: true } } },
     ]) as unknown as HaFormSchema[];
     const labels: Readonly<Record<string, string>> = {
@@ -9578,7 +9967,7 @@ export class CalendarCardProEditor extends LitElement {
     return html`<ha-form
       class="split-form split-words"
       .hass=${this.hass}
-      .data=${this._intern('split.words.data', { filter_field: session.field, words: [...session.terms] })}
+      .data=${this._intern('split.words.data', { filter_field: locked ?? session.field, words: [...session.terms] })}
       .schema=${schema}
       .computeLabel=${this._keep('split.words.label', labels, () => (item: { name: string }) => labels[item.name])}
       .computeHelper=${this._keep('split.words.helper', helpers, () => (item: { name: string }) => helpers[item.name])}
@@ -10585,8 +10974,9 @@ export class CalendarCardProEditor extends LitElement {
   }
 
   /**
-   * What Apply will do, said plainly: the example, calendars, colors, layout, title and weather it
-   * leaves, and on a card with settings each one it replaces, five at first, then Show All.
+   * What Apply will do, said plainly: the example, calendars, colors, layouts with their days and
+   * Grid's hours, what the card opens full size with, title and weather it leaves, and on a card
+   * with settings each one it replaces, five at first, then Show All.
    *
    * @param ctx - Current editor context
    * @param session - The run in progress
@@ -10614,19 +11004,32 @@ export class CalendarCardProEditor extends LitElement {
     // Every layout the card can show, the one it opens in first, each with its own day count:
     // Month draws its six weeks whatever the count says.
     const layouts = [view, ...ViewConfig.reachableViews(merged).filter((each) => each !== view)];
-    const daysOf = (each: Types.EffectiveView): number | undefined =>
-      each === 'month' ? undefined : ViewConfig.resolveEffectiveConfig(merged, each).days_to_show;
-    const counts = new Set(layouts.map(daysOf).filter((each) => each !== undefined));
-    const layoutLine = (each: Types.EffectiveView): string => {
-      const days = daysOf(each);
-      const named = this._layoutName(ctx)(each);
-      if (days === undefined) return named;
-      const words =
-        days === 1
-          ? t('quick_setup.review.days_one')
-          : t('quick_setup.review.days', { count: days });
-      return `${named}${Summary.SUMMARY_SEPARATOR}${words}`;
+    const daysOf = (config: Types.Config, each: Types.EffectiveView): number | undefined =>
+      each === 'month' ? undefined : ViewConfig.resolveEffectiveConfig(config, each).days_to_show;
+    const counts = new Set(
+      layouts.map((each) => daysOf(merged, each)).filter((each) => each !== undefined),
+    );
+    // A layout as the card draws it: its days, and Grid's hours, which decide what it shows.
+    const layoutLine = (config: Types.Config, each: Types.EffectiveView): string => {
+      const days = daysOf(config, each);
+      const parts = [this._layoutName(ctx)(each)];
+      if (days !== undefined) {
+        parts.push(
+          days === 1
+            ? t('quick_setup.review.days_one')
+            : t('quick_setup.review.days', { count: days }),
+        );
+      }
+      if (each === 'grid') {
+        const [from, until] = QuickSetup.gridHours(config, this.hass);
+        parts.push(t('quick_setup.review.hours', { from, until }));
+      }
+      return parts.join(Summary.SUMMARY_SEPARATOR);
     };
+    // What the card opens full size with, which the preview never opens.
+    const fullSize = QuickSetup.opensFullSize(built) ? FullSize.fullSizePreview(built) : undefined;
+    const showsGrid = layouts.includes('grid') || fullSize?.view === 'grid';
+    const hoursNote = t('quick_setup.review.hours_note', { layout: this._layoutName(ctx)('grid') });
     // Show Toolbar turns on every control the example's toolbar holds, not the switcher alone.
     const toolbar = Config.resolveToolbar(merged);
     const controls = toolbar.show
@@ -10639,6 +11042,7 @@ export class CalendarCardProEditor extends LitElement {
             [toolbar.legend !== false, 'toolbar.legend'],
             [toolbar.reset, 'toolbar.controls.reset'],
             [toolbar.refresh, 'toolbar.controls.refresh'],
+            [toolbar.overlay, 'toolbar.controls.overlay'],
           ] as const
         ).flatMap(([on, key]) => (on ? [t(key)] : []))
       : [];
@@ -10657,10 +11061,21 @@ export class CalendarCardProEditor extends LitElement {
         layouts.length > 1 ? t('quick_setup.review.layouts') : t('quick_setup.review.layout'),
         layouts.length > 1
           ? html`<ul class="quick-setup-layouts">
-              ${layouts.map((each) => html`<li>${layoutLine(each)}</li>`)}
+              ${layouts.map((each) => html`<li>${layoutLine(merged, each)}</li>`)}
             </ul>`
-          : layoutLine(view),
+          : layoutLine(merged, view),
       ],
+      ...(fullSize === undefined
+        ? []
+        : [
+            [
+              t('quick_setup.review.full_size'),
+              layoutLine(
+                { ...Config.DEFAULT_CONFIG, ...fullSize.config } as unknown as Types.Config,
+                fullSize.view,
+              ),
+            ] as [string, string],
+          ]),
       [t('quick_setup.review.title'), answers.title.trim() || none],
       [t('quick_setup.review.weather'), weather === '' ? none : name(weather)],
       [t('quick_setup.review.toolbar'), controls.length > 0 ? list(controls) : none],
@@ -10679,6 +11094,12 @@ export class CalendarCardProEditor extends LitElement {
         )}
       </dl>
       ${counts.size > 1 ? html`<p class="hint">${t('quick_setup.review.days_note')}</p>` : nothing}
+      ${showsGrid ? html`<p class="hint">${hoursNote}</p>` : nothing}
+      ${
+        fullSize !== undefined
+          ? html`<p class="hint">${t('quick_setup.review.full_size_note')}</p>`
+          : nothing
+      }
       ${
         replaced.length > 0
           ? html`<div class="quick-setup-replaced wizard-card" data-quick-setup-replaced>
@@ -11116,9 +11537,11 @@ export class CalendarCardProEditor extends LitElement {
 
   /**
    * Stored Settings: every stored line, grouped as Whole Card, All Layouts,
-   * each layout, each calendar and the lines kept as written. Each line is one button opening a
-   * strip with Change Here, which mounts its field's control in place and writes where the line
-   * lives, Open in its page, and Reset or Remove; Reset All per layout. The lines kept as written
+   * each layout, each calendar, Full Size and the lines kept as written. Each line is one button
+   * opening a strip with Change Here, which mounts its field's control in place and writes where
+   * the line lives, Open in its page, and Reset or Remove; Reset All per layout. Full Size leads to
+   * Full-Size Settings, and words the lines that page lists under Also Set for Full Size as it
+   * does, read-only here as they were among the lines kept as written. The lines kept as written
    * are read-only.
    *
    * @param ctx - Schema context
@@ -11163,6 +11586,20 @@ export class CalendarCardProEditor extends LitElement {
             label: t('audit.go_to', { name }),
             focus: `audit-entry:${entry}`,
             onPress: () => this._open({ kind: 'entry', key: entry }, `audit-entry:${entry}`),
+          },
+          rows,
+        });
+      }
+      if (group.kind === 'full_size') {
+        const page = t('page.full_size');
+        return AuditView.auditGroup({
+          key,
+          title: t('overview.full_size'),
+          note: t('audit.full_size_note'),
+          action: {
+            label: t('audit.go_to', { name: page }),
+            focus: 'audit-full-size',
+            onPress: () => this._open({ kind: 'page', page: 'full_size' }, 'audit-full-size'),
           },
           rows,
         });
@@ -11226,7 +11663,11 @@ export class CalendarCardProEditor extends LitElement {
           : nothing
       }
       ${groups.length === 0 ? PageView.pageLine(t('audit.none')) : nothing}
-      ${groups.filter((group) => group.kind !== 'entry' && group.kind !== 'kept').map(view)}
+      ${groups
+        .filter(
+          (group) => group.kind !== 'entry' && group.kind !== 'full_size' && group.kind !== 'kept',
+        )
+        .map(view)}
       ${
         entries.length > 0
           ? html`<section class="page-group" data-heading="audit:calendars">
@@ -11235,6 +11676,7 @@ export class CalendarCardProEditor extends LitElement {
             </section>`
           : nothing
       }
+      ${groups.filter((group) => group.kind === 'full_size').map(view)}
       ${groups.filter((group) => group.kind === 'kept').map(view)}
       ${PageView.footBack(t, this._back, docsUrl('audit'))}
     </div>`;
@@ -11400,6 +11842,14 @@ export class CalendarCardProEditor extends LitElement {
             ),
           ],
         },
+      });
+    }
+    if (line.alsoForFullSize !== undefined) {
+      return AuditView.auditRow({
+        path: line.text,
+        ...this._fullSizeLineWords(line, line.alsoForFullSize, ctx),
+        yaml,
+        tags: [],
       });
     }
     if (line.field === undefined) return kept();

@@ -527,8 +527,9 @@ of the entry whose copy was kept. The
 calendar's own color, so an event people share reads as a family event.
 
 ::: tip Pick a Label That Reads Well Beside Another One
-A person's picture, an image, an emoji or an `mdi:` icon is drawn at a fixed size, so several
-in a row read as a row of faces or badges. Plain text is not combined into a phrase: two
+A person's picture, an image, an emoji or an `mdi:` icon is drawn at the size of the text, or a
+picture at its [`label_image_size`](/features/core-settings#sizing-a-picture-label), so several in
+a row read as a row of faces or badges. Plain text is not combined into a phrase: two
 calendars labeled `Anna:` and `Ben:` render as `Anna: Ben:`, not `Anna & Ben:`. If you label
 calendars with names and share events between them, prefer
 [a person's picture](/features/core-settings#showing-a-persons-picture).
@@ -633,7 +634,7 @@ Three per-calendar options do it. `replace_field` names which field to rewrite a
 to the title; `replace_pattern` is what to find, as a regular expression; `replace_with` is
 what to put there.
 
-The [Family Agenda](/guide/one-calendar-many-purposes) story puts `replace_pattern` and
+The [Hallway Agenda](/guide/one-calendar-many-purposes) story puts `replace_pattern` and
 `replace_with` to work in a single card, alongside the filters above, and
 [Bin Day](/guide/bin-day) uses `replace_pattern` to strip the prefix a waste feed puts on every title.
 

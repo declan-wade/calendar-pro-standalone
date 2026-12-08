@@ -92,9 +92,16 @@ export const RESET_ACTION = 'reset';
 export const BACK_ACTION = 'back';
 
 /**
+ * The card action that opens the card full size in an overlay (`rendering/overlay.ts`), in the
+ * layout and options its `overlay:` block names: a value of `tap_action` and `hold_action`, and
+ * of a toolbar button's.
+ */
+export const OVERLAY_ACTION = 'overlay';
+
+/**
  * The actions the card runs itself rather than handing to Home Assistant, in the order the
  * editor offers them. None is about one event, so on an event they are nothing
- * (`eventActionKind`). `back` comes last: the four before it act on the card, and it acts on the
+ * (`eventActionKind`). `back` comes last: the five before it act on the card, and it acts on the
  * page, as the Home Assistant actions after it in the dropdown do.
  */
 export const CARD_ACTION_VALUES = [
@@ -102,6 +109,7 @@ export const CARD_ACTION_VALUES = [
   'refresh',
   ADD_EVENT_ACTION,
   RESET_ACTION,
+  OVERLAY_ACTION,
   BACK_ACTION,
 ] as const;
 
@@ -358,6 +366,20 @@ export const UI = {
    * notices once it has drawn the row (`_syncStartFoldFit`).
    */
   TOOLBAR_ROW_INSET: { list: 34, column: 34, grid: 34, month: 34 },
+
+  /**
+   * The space between two lanes' columns in list view, in CSS pixels (`lanes`). The renderer
+   * writes it as the lanes' gap and the fit counts it (`listLaneThresholdPx`), so the room a fit
+   * reserves is the room drawn.
+   */
+  LANE_GAP: 12,
+
+  /**
+   * The width of the track at the start of column view's rows that names each lane, in CSS
+   * pixels (`lanes`): a picture over a short name. The renderer writes it as the track's width and
+   * the fit reserves it with a gap after it (`dayColumnViewOverheadPx`).
+   */
+  LANE_TRACK: 72,
 
   /**
    * The gutter a narrow month keeps before its first day for the week numbers, in CSS pixels,

@@ -814,7 +814,6 @@ describe('editor: change detection', () => {
       'allday_badge_color_mode',
       'allday_badge_position',
       'countdown_once_per_day',
-      'day_tap_action_mode',
       'filter_duplicates_mode',
       'fixed_height',
       'height_mode',
@@ -925,6 +924,9 @@ describe('editor: applicability', () => {
       compact_events_to_show: ['list'],
       compact_days_to_show: ['list'],
       compact_events_complete_days: ['list'],
+      // The compact card's own height, which only a List card that can fold has.
+      compact_card_height: ['list'],
+      compact_card_max_height: ['list'],
       // Column and grid view keep time running forward, left to right and down the hours;
       // `groupEventsByDay` reads it only where `appliesToView` says list.
       event_order: ['list'],
@@ -970,6 +972,15 @@ describe('editor: applicability', () => {
       // Only grid has an all-day band above an hour axis for a timed event to move into, and
       // month draws such an event as a bar across its days in the same way.
       multiday_banners: ['grid', 'month'],
+      // Every layout but the month gives each lane a fixed place; a month's day is a few lines
+      // tall. A width decides List's lanes and Grid's slices, and Columns' lanes are rows. Only
+      // List falls back from its lanes.
+      lanes: ['column', 'grid', 'list'],
+      // The line between two lanes: List's columns and Columns' rows; Grid's slices draw none.
+      lane_separator_width: ['column', 'list'],
+      lane_separator_color: ['column', 'list'],
+      min_lane_width: ['grid', 'list'],
+      lanes_fallback: ['list'],
       // Grid marks the present with its now line; `gridTimedEventContentParts` clears the
       // label whatever the option resolves to. Month's day list draws List's rows, which
       // carry it.
@@ -983,6 +994,7 @@ describe('editor: applicability', () => {
       // links below; it splits every multi-day event across its days, so it draws no multi-day
       // time row, and a bar's length follows show_duration alone.
       show_single_allday_time: ['column', 'list', 'month'],
+      show_time_left: ['column', 'grid', 'list'],
       show_multiday_allday_time: ['column', 'list'],
       show_location_allday: ['column', 'list', 'month'],
       // A month keeps its description, countdown, progress bar, badge, line limits and the
@@ -1034,12 +1046,15 @@ describe('editor: applicability', () => {
       Object.fromEntries(
         Object.entries(ENTITY_VIEW_SCOPE).map(([key, views]) => [key, [...views].sort()]),
       ),
-    ).toEqual({});
+    ).toEqual({
+      // A calendar's lane has no card-level namesake: only a layout drawing lanes reads it.
+      lane: ['column', 'grid', 'list'],
+    });
 
-    // Empty is a statement, not a hole, so it needs the fallback proved beside it. With
-    // no entry of its own a per-calendar option must resolve to the card-level scope —
-    // and `toBe` rather than `toEqual`, because `entityScopeFor` promises the table wins
-    // outright rather than the two being merged into an equal-looking third set.
+    // The table wins outright where it has an entry, and with none a per-calendar option must
+    // resolve to the card-level scope — `toBe` rather than `toEqual` both times, because
+    // `entityScopeFor` promises one table or the other rather than an equal-looking third set.
+    expect(entityScopeFor('lane')).toBe(ENTITY_VIEW_SCOPE.lane);
     expect(entityScopeFor('split_multiday_events')).toBe(VIEW_SCOPE.split_multiday_events);
   });
 
@@ -1393,12 +1408,20 @@ describe('editor: displayed view and the Layout panel', () => {
       'narrow_card_height',
       'narrow_card_max_height',
       'min_day_width',
+      'start',
       'weekend_background_color',
       'today_background_color',
       'cell_event_font_size',
       'cell_time_font_size',
     ];
     expect(own(buildConfig({ view: 'month' }))).toEqual(always);
+    // Weeks Shown only from the start date's week: a calendar month always draws six.
+    expect(own(buildConfig({ view: 'month', month: { weeks: 4 } }))).toEqual(always);
+    expect(own(buildConfig({ view: 'month', month: { start: 'week' } }))).toEqual([
+      ...always.slice(0, 4),
+      'weeks',
+      ...always.slice(4),
+    ]);
     // Month's, and nobody else's: the block is read only where Month is the view.
     expect(own(buildConfig({ view: 'grid', month: { min_day_width: 90 } }))).toEqual([]);
   });
@@ -1966,6 +1989,8 @@ describe('editor: the panel set', () => {
       buildConfig({ filter_duplicates: true }),
       // Links in rows are held back while an event tap opens the event, as it does by default.
       buildConfig({ event_tap_action: { action: 'none' } }),
+      // How narrow a lane may be is held back until there are lanes to size.
+      buildConfig({ lanes: true }),
       buildConfig({
         weather: { entity: 'weather.home', position: 'both', date: {}, event: {} },
       }),
@@ -1996,7 +2021,6 @@ describe('editor: the panel set', () => {
       today_indicator: 'today_indicator_style',
       card_height: 'height_mode',
       card_max_height: 'height_mode',
-      day_tap_action: 'day_tap_action_mode',
       filter_duplicates: 'filter_duplicates_mode',
     };
 
@@ -2653,7 +2677,7 @@ describe('editor: the Events panel opening run', () => {
     // The default config resolves the accent mode to `custom`, so the conditional color
     // field is present — which is the shape the row was designed around.
     //
-    // The content run leads, and its five switches are the reason the four groups below
+    // The content run leads, and its six switches are the reason the four groups below
     // can be emitted conditionally: what an event is made of is decided here, and each
     // group holds only the styling of a line that already exists. That run is why this
     // pin is the panel's whole visible body rather than three styling runs. Where the time
@@ -2666,6 +2690,7 @@ describe('editor: the Events panel opening run', () => {
       'show_location',
       'show_description',
       'show_countdown',
+      'show_time_left',
       'show_progress_bar',
       'show_now_indicator',
       'now_color',
@@ -2876,6 +2901,7 @@ describe('editor: the Card & Header panel', () => {
         'reset',
         'refresh',
         'search',
+        'overlay',
         'navigation',
         'view_switcher_layouts',
         'size',
@@ -2888,6 +2914,19 @@ describe('editor: the Card & Header panel', () => {
     }
   });
 });
+
+/** The full-size card's toolbar controls, built under `overlay.toolbar` while it is shown. */
+const FULL_SIZE_CONTROLS = [
+  'legend',
+  'add_event',
+  'view_switcher',
+  'reset',
+  'refresh',
+  'search',
+  'navigation',
+  'view_switcher_layouts',
+  'size',
+];
 
 describe('editor: the Actions & Refresh panel', () => {
   function namesIn(config: Types.Config): string[] {
@@ -2906,18 +2945,26 @@ describe('editor: the Actions & Refresh panel', () => {
   /**
    * Pinned by value, both states. The event tap follows the hold rather than the tap it is
    * named after, the dialog's two switches sit directly under the dropdown that reveals
-   * them, and the refresh pair closes the panel. No headings: a split between card and
-   * event taps would misfile the hold, which runs on events too.
+   * them, then what the overlay opens with (drawn on the Full-Size Settings page), and the refresh
+   * pair closes the panel. No
+   * headings: a split between card and event taps would misfile the hold, which runs on events
+   * too.
    */
   it('orders the gestures card, day, event, then refresh, with the dialog switches by default', () => {
     expect(namesIn(buildConfig())).toEqual([
       'tap_action',
       'hold_action',
-      'day_tap_action_mode',
+      'day_tap_action',
       'event_tap_action',
       'event_hold_action',
       'allow_event_edit',
       'allow_event_delete',
+      'overlay',
+      'view',
+      'days_to_show',
+      'toolbar',
+      'show',
+      ...FULL_SIZE_CONTROLS,
       'refresh_interval',
       'refresh_on_navigate',
     ]);
@@ -2927,10 +2974,16 @@ describe('editor: the Actions & Refresh panel', () => {
     expect(namesIn(withEventTap('none'))).toEqual([
       'tap_action',
       'hold_action',
-      'day_tap_action_mode',
+      'day_tap_action',
       'event_tap_action',
       'event_hold_action',
       'open_links',
+      'overlay',
+      'view',
+      'days_to_show',
+      'toolbar',
+      'show',
+      ...FULL_SIZE_CONTROLS,
       'refresh_interval',
       'refresh_on_navigate',
     ]);
@@ -2968,11 +3021,17 @@ describe('editor: the Actions & Refresh panel', () => {
     expect(namesIn(withEventTap('details'))).toEqual([
       'tap_action',
       'hold_action',
-      'day_tap_action_mode',
+      'day_tap_action',
       'event_tap_action',
       'event_hold_action',
       'allow_event_edit',
       'allow_event_delete',
+      'overlay',
+      'view',
+      'days_to_show',
+      'toolbar',
+      'show',
+      ...FULL_SIZE_CONTROLS,
       'refresh_interval',
       'refresh_on_navigate',
     ]);
@@ -2986,11 +3045,17 @@ describe('editor: the Actions & Refresh panel', () => {
     expect(namesIn(config)).toEqual([
       'tap_action',
       'hold_action',
-      'day_tap_action_mode',
+      'day_tap_action',
       'event_tap_action',
       'event_hold_action',
       'allow_event_edit',
       'allow_event_delete',
+      'overlay',
+      'view',
+      'days_to_show',
+      'toolbar',
+      'show',
+      ...FULL_SIZE_CONTROLS,
       'refresh_interval',
       'refresh_on_navigate',
     ]);
@@ -3781,23 +3846,31 @@ describe('editor: per-calendar settings', () => {
         'blocklist',
         'color',
         'compact_events_to_show',
+        'countdown_exact_days',
+        'countdown_max_days',
         'days_of_week',
         'filter_field',
         'label',
         'label_icon_color',
         'label_icon_source',
+        'label_image_size',
         'label_image_source',
+        'hidden_by_default',
         'label_type',
+        'lane',
         'location_icon',
         'name',
         'private',
         'replace_field',
         'replace_pattern',
         'replace_with',
+        'show_countdown',
+        'show_countdown_allday',
         'show_description',
         'show_in_legend',
         'show_location',
         'show_time',
+        'show_time_left',
         'show_weather',
         'split_multiday_events',
         'starts_after',
@@ -4030,6 +4103,10 @@ describe('editor: per-calendar settings', () => {
       show_time: ['inherit', 'show', 'hide'],
       show_location: ['inherit', 'show', 'hide'],
       show_description: ['inherit', 'show', 'hide'],
+      show_countdown: ['inherit', 'show', 'once_per_day', 'hide'],
+      show_countdown_allday: ['inherit', 'show', 'hide'],
+      countdown_exact_days: ['inherit', 'days', 'natural'],
+      show_time_left: ['inherit', 'show', 'hide'],
       show_weather: ['inherit', 'hide'],
       split_multiday_events: ['inherit', 'split', 'whole'],
       multiday_banners: ['inherit', 'banner', 'blocks'],
@@ -4043,6 +4120,15 @@ describe('editor: per-calendar settings', () => {
       show_time: { inherit: undefined, show: true, hide: false },
       show_location: { inherit: undefined, show: true, hide: false },
       show_description: { inherit: undefined, show: true, hide: false },
+      show_countdown: {
+        inherit: undefined,
+        show: true,
+        once_per_day: 'once_per_day',
+        hide: false,
+      },
+      show_countdown_allday: { inherit: undefined, show: true, hide: false },
+      countdown_exact_days: { inherit: undefined, days: true, natural: false },
+      show_time_left: { inherit: undefined, show: true, hide: false },
       show_weather: { inherit: undefined, hide: false },
       split_multiday_events: { inherit: undefined, split: true, whole: false },
       multiday_banners: { inherit: undefined, banner: true, blocks: false },
@@ -5009,6 +5095,8 @@ function editorOptions(): Map<string, string[]> {
     buildConfig({ view: 'column', column: { min_days_fallback: 'cramp', min_days_to_show: 2 } }),
     buildConfig({ weather: { entity: 'weather.home' } }),
     buildConfig({ view: 'column', weather: { entity: 'weather.home' } }),
+    // Calendar Lanes on, the one state that builds When Lanes Don't Fit.
+    buildConfig({ lanes: true }),
   ] as Types.Config[];
 
   const found = new Map<string, string[]>();
@@ -5087,6 +5175,9 @@ describe('editor: enumerated options offer their whole vocabulary', () => {
     // boolean members are the dropdown's `off` and `exact`, which a union of literals
     // cannot spell, the way `show_week_numbers` spells `null` as `none`.
     filter_duplicates: { field: 'filter_duplicates_mode', editorOnly: ['off', 'exact'] },
+    // A list option whose dropdown is exactly the union: `scroll` is the shipped fallback
+    // rather than an absent value.
+    lanes_fallback: { field: 'lanes_fallback' },
   };
 
   /**
@@ -5248,7 +5339,6 @@ describe('editor: every enumerated synthetic option is selectable', () => {
     ).toEqual([
       'accent_color_mode',
       'allday_badge_position',
-      'day_tap_action_mode',
       'filter_duplicates_mode',
       'height_mode',
       'language_mode',

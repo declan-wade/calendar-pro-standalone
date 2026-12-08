@@ -59,6 +59,21 @@ export interface Config {
    * sit at the banner's ends and in the popover. Grid view only; on by default.
    */
   multiday_banners: boolean;
+  /**
+   * Whether each calendar, or each lane an entry's `lane` names, keeps a fixed place in every
+   * day (`utils/lanes.ts`): a column of its own in list view, a row in column view, a slice of
+   * each day's hours in grid view. Month view ignores it. Off by default, which draws every
+   * layout as it was before the option existed.
+   */
+  lanes: boolean;
+  /**
+   * The narrowest a lane may be, in pixels: in list view the width below which its lanes scroll
+   * sideways or give way to the plain list (`lanes_fallback`); in grid view, which has a default
+   * of its own, the width a day needs for each of its lanes before the card sheds a day.
+   */
+  min_lane_width: number;
+  /** What list view does once its lanes no longer fit at `min_lane_width`. */
+  lanes_fallback: LanesFallback;
   event_type: EventType;
   language?: string;
 
@@ -88,6 +103,16 @@ export interface Config {
   card_height: string;
   /** The tallest the whole card may be, as a CSS length, clamping `card_height`; `none` sets none. */
   card_max_height: string;
+  /**
+   * `card_height` while a List card is compact, which takes `card_height` while this is unset;
+   * `auto` is its events' own height. List view only; read with `resolveCompactCardSize`.
+   */
+  compact_card_height?: string;
+  /**
+   * `card_max_height` while a List card is compact, which takes `card_max_height` while this is
+   * unset; `none` sets no cap. List view only; read with `resolveCompactCardSize`.
+   */
+  compact_card_max_height?: string;
 
   // Week numbers and horizontal separators
   first_day_of_week: 'sunday' | 'monday' | 'system';
@@ -98,7 +123,11 @@ export interface Config {
   week_number_color?: string;
   /** Unset, the pill is the tile's wash. */
   week_number_background_color?: string;
-  day_separator_width: string;
+  /**
+   * Unset, a layout drawing lanes draws a quiet rule between two days (`LANE_DAY_RULE`), and any
+   * other layout none; any width written, `0px` included, is the card's own rule.
+   */
+  day_separator_width?: string;
   day_separator_color: string;
   week_separator_width: string;
   /** Unset, the line is the pill's background, set or not. */
@@ -111,6 +140,10 @@ export interface Config {
   month_separator_label_color?: string;
   /** The month name's font size on its rule. */
   month_separator_label_font_size: string;
+  /** Width of the line between two lanes in List and Columns, the whole way through. */
+  lane_separator_width: string;
+  /** Color of the line between two lanes. */
+  lane_separator_color: string;
 
   // Today indicator
   today_indicator: string | boolean;
@@ -155,6 +188,11 @@ export interface Config {
   countdown_exact_days: boolean;
   /** Count down only to events starting within this many calendar days; unset is no limit. */
   countdown_max_days?: number;
+  /**
+   * How long an event under way has left, "47 min left", in the place a countdown takes, which a
+   * running event never has. Gives way to the day counter, as the bar does.
+   */
+  show_time_left: boolean;
   /**
    * A bar filled as an event runs. In list and column view an event a day or more long draws
    * "Day 2 of 3" on each row instead, in the countdown's place.
@@ -219,7 +257,7 @@ export interface Config {
   // Actions
   /**
    * What a tap on the card does. Besides Home Assistant's actions: `expand`, `refresh`,
-   * `add-event`, `reset`.
+   * `add-event`, `reset`, `overlay`, `back`.
    */
   tap_action: ActionConfig;
   /** What a hold on the card does, with the same actions as `tap_action`. */
@@ -261,6 +299,12 @@ export interface Config {
   // Header toolbar
   toolbar?: ToolbarConfig;
 
+  /**
+   * The card opened full size by the `overlay` action: `view` is the layout it opens in, Grid by
+   * default, and any other option of the card may be set here for it (`config/overlay.ts`).
+   */
+  overlay?: OverlayConfig;
+
   // Cache and refresh settings
   refresh_interval: number;
   refresh_on_navigate: boolean;
@@ -280,6 +324,12 @@ export interface Config {
 
 /** Views the card can render. */
 export type EffectiveView = 'list' | 'column' | 'grid' | 'month';
+
+/**
+ * The `overlay:` block: any option of the card, for the card the `overlay` action opens, which
+ * takes them over the card's own. Its size is the overlay's, so the height options do nothing here.
+ */
+export type OverlayConfig = Partial<Omit<Config, 'overlay'>>;
 
 /** How finely the grid rules its time axis. */
 export type TimeGridSlotMinutes = 15 | 20 | 30 | 60;
@@ -371,6 +421,12 @@ export type ReplaceField = 'title' | 'location' | 'description';
 export type ColumnMinDaysFallback = 'list' | 'cramp';
 
 /**
+ * What list view does once its lanes no longer fit side by side at `min_lane_width`: scroll them
+ * sideways under the pinned dates, or draw the plain list without lanes.
+ */
+export type LanesFallback = 'scroll' | 'list';
+
+/**
  * Per-view configuration overrides applied when the card renders in column view.
  *
  * Overrides are presence-based. Fetch-time options are excluded because switching views
@@ -408,6 +464,10 @@ export interface SharedViewOverrides {
   filter_duplicates?: boolean | 'ignore_location' | 'merge_locations';
   duplicate_accent_color?: string;
 
+  // A fixed place in every day for each lane: a column in list view, a row in column view, a
+  // slice of the hours in grid view. Month view ignores it.
+  lanes?: boolean;
+
   // Layout and spacing
   vertical_line_width?: string;
   event_spacing?: string;
@@ -444,6 +504,7 @@ export interface SharedViewOverrides {
   show_countdown_allday?: boolean;
   countdown_exact_days?: boolean;
   countdown_max_days?: number;
+  show_time_left?: boolean;
   show_progress_bar?: boolean;
   show_now_indicator?: boolean;
   now_color?: string;
@@ -493,6 +554,8 @@ export interface SharedViewOverrides {
   week_separator_color?: string;
   month_separator_width?: string;
   month_separator_color?: string;
+  lane_separator_width?: string;
+  lane_separator_color?: string;
 
   /**
    * How this layout draws the forecast of `weather_entity`; without it, the layout draws none.
@@ -507,7 +570,7 @@ export interface SharedViewOverrides {
  *
  * List has no key of its own without a top-level counterpart, so unlike the other two
  * views it declares no view-only members: everything here is an override of a card-level
- * key. The ten below are list-only in `VIEW_SCOPE`, which is why no other view can
+ * key. The twelve below are list-only in `VIEW_SCOPE`, which is why no other view can
  * override them and why they never entered the shared set.
  */
 export interface ListOverrides extends SharedViewOverrides {
@@ -515,6 +578,8 @@ export interface ListOverrides extends SharedViewOverrides {
   compact_days_to_show?: number;
   compact_events_to_show?: number;
   compact_events_complete_days?: boolean;
+  compact_card_height?: string;
+  compact_card_max_height?: string;
 
   // Order and offset. Read at render, after every filter and before the card's limits.
   event_order?: EventOrder;
@@ -529,6 +594,10 @@ export interface ListOverrides extends SharedViewOverrides {
   month_separator_label?: boolean;
   month_separator_label_color?: string;
   month_separator_label_font_size?: string;
+
+  // Lanes side by side: how narrow one may be, and what the list does once they no longer fit.
+  min_lane_width?: number;
+  lanes_fallback?: LanesFallback;
 }
 
 /**
@@ -696,6 +765,9 @@ export interface TimeGridOverrides extends SharedViewOverrides {
    */
   multiday_banners?: boolean;
 
+  /** Grid's `min_lane_width`: Grid has a default of its own, 40px, and ignores the card's. */
+  min_lane_width?: number;
+
   /**
    * The horizontal rules across the time body, as a CSS length and a CSS color.
    *
@@ -744,9 +816,9 @@ export interface TimeGridOverrides extends SharedViewOverrides {
  * events, never cuts a list short and splits every multi-day event across its days; it rules its
  * days itself and lists one day at a time, so it has no space or rule between days, weeks or
  * months; it sets its dates at one scale on every day, with today's indicator only as the tile,
- * and its week numbers as plain text; its day list puts each row's time beside its title; and it
- * draws no clock beside a time. With them, the ones it keeps at their shipped values
- * ({@link MonthPinnedKeys}).
+ * and its week numbers as plain text; its day list puts each row's time beside its title; it
+ * draws no clock beside a time; and a day a few lines tall has no room to divide among lanes.
+ * With them, the ones it keeps at their shipped values ({@link MonthPinnedKeys}).
  */
 export type MonthIgnoredSharedKeys =
   | 'height'
@@ -765,12 +837,15 @@ export type MonthIgnoredSharedKeys =
   | 'week_separator_color'
   | 'month_separator_width'
   | 'month_separator_color'
+  | 'lane_separator_width'
+  | 'lane_separator_color'
   | 'week_number_background_color'
   | 'today_date_scale'
   | 'past_date_scale'
   | 'today_indicator_size'
   | 'time_position'
   | 'time_icon_size'
+  | 'lanes'
   | MonthPinnedKeys;
 
 /**
@@ -791,6 +866,7 @@ export type MonthPinnedKeys =
   | 'show_countdown_allday'
   | 'countdown_max_days'
   | 'countdown_exact_days'
+  | 'show_time_left'
   | 'show_progress_bar'
   | 'progress_bar_color'
   | 'progress_bar_height'
@@ -802,6 +878,12 @@ export type MonthPinnedKeys =
   | 'time_max_lines'
   | 'location_max_lines'
   | 'event_icon_vertical_alignment';
+
+/**
+ * Which week a month's first row is (`month → start`): the week of the 1st of the month, or the
+ * week holding the start date.
+ */
+export type MonthStart = 'month' | 'week';
 
 /**
  * The `month:` block — the shared options a month grid reads, plus its own height, width, tint
@@ -828,6 +910,16 @@ export interface MonthOverrides extends Omit<SharedViewOverrides, MonthIgnoredSh
 
   /** Day-cell width in pixels below which the month draws its narrow form. */
   min_day_width?: number;
+
+  /**
+   * Which week the month's first row is: `month`, the week of the 1st of the month holding the
+   * start date, or `week`, the week holding the start date itself, so the month shows the coming
+   * weeks and pages by them rather than by calendar month.
+   */
+  start?: MonthStart;
+
+  /** How many weeks the month draws under `start: week`, 1 to 6. */
+  weeks?: number;
 
   /**
    * Background tint for a weekend day's cell, as a CSS color, in either form: the whole day under
@@ -883,11 +975,41 @@ export interface EntityConfig {
    * `config/config.ts`), and the editor writes a change to every block of the calendar.
    */
   show_in_legend?: boolean;
-  label?: string;
+  /**
+   * Whether the calendar filter hides this calendar's events on a device that has chosen nothing
+   * for the card yet: the filter's starting state, which anyone can change there. Unset is
+   * `false`. It does nothing where the filter does not list the calendar (`show_in_legend:
+   * false`, or no filter at all), since nothing could show its events again there.
+   *
+   * 🚨 It belongs to the calendar, not to this block, as `show_in_legend` does: the first block
+   * that sets it decides (`configuredHiddenByDefault` in `config/config.ts`).
+   */
+  hidden_by_default?: boolean;
+  /**
+   * The lane this entry's events draw into while a layout draws lanes (`lanes`): entries with
+   * the same value share one, so a person's calendars can keep one place, and two entries of one
+   * calendar can take a lane each. Unset, the entry draws into its calendar's lane, named by the
+   * entity id. Unlike `name`, it belongs to this entry, not to the calendar.
+   */
+  lane?: string;
+  /**
+   * What is drawn before each event's title: text or an emoji, an icon, a picture's address,
+   * a person's entity id or `home-assistant`, read by its shape (`Helpers.getLabelType`). A list
+   * draws each of its parts in order, each read the same way, so a person's picture can carry an
+   * icon beside it (`Helpers.labelParts`).
+   */
+  label?: string | string[];
+  /** Forces how `label` is read, every part of a list alike. */
   label_type?: LabelType;
   color?: string;
   accent_color?: string;
   label_icon_color?: string;
+  /**
+   * Height of a picture label, as a CSS length; a bare number is pixels. Unset, a picture is as
+   * tall as the text beside it (`1em`). Icons, text and emoji keep the text's size. The wide
+   * month's one-line entries keep their pictures at the size of their line.
+   */
+  label_image_size?: string;
   /**
    * How large this block's events draw their text, as a multiple of the card's: `0.75` draws
    * them at three quarters of every size the card would, `1.25` at a quarter more. Unset, or
@@ -914,6 +1036,21 @@ export interface EntityConfig {
    */
   location_icon?: string;
   show_description?: boolean;
+  /**
+   * This block's countdown options, each over the card's and its view block's where set: a
+   * calendar of bin days can count down while the rest of the card does not. Read at render time
+   * from the event's matched block (`Presentation.countdownSettings`), by everything that draws a
+   * countdown or schedules its repaint. Month draws none, whatever a calendar says.
+   */
+  show_countdown?: boolean | 'once_per_day';
+  /** @see show_countdown */
+  show_countdown_allday?: boolean;
+  /** @see show_countdown */
+  countdown_max_days?: number;
+  /** @see show_countdown */
+  countdown_exact_days?: boolean;
+  /** This block's `show_time_left`, over the card's and its view block's where set. */
+  show_time_left?: boolean;
   /**
    * `false` leaves the weather out beside this block's events: the list view's badge, the
    * weather row of column and grid view, and the grid's screen-reader name. Unset or `true`
@@ -1076,6 +1213,11 @@ export interface WeatherPositionConfig {
    * no nested max-lines option.
    */
   max_lines?: number;
+  /**
+   * List only, **event** position: the forecast on a line of its own under the time, as Columns
+   * and Grid draw it, rather than at the end of the title's line.
+   */
+  own_line?: boolean;
   icon_size?: string;
   font_size?: string;
   color?: string;
@@ -1132,6 +1274,11 @@ export interface ToolbarConfig {
    * row, after refresh. Drawn only with the date navigation, since a picked result pages the card.
    */
   search?: boolean;
+  /**
+   * A button that opens the card full size in the overlay, as the `overlay` action does, last in
+   * the action row, after search: where the overlay's own toolbar draws Close. Off by default.
+   */
+  overlay?: boolean;
   /**
    * The calendar filter, which hides or shows each calendar's events on this device: `menu`, a
    * button opening a checkbox per calendar; `chips`, a chip per calendar in the middle of the
@@ -1242,7 +1389,7 @@ export interface CalendarEventData {
   /** `confirmed` or `tentative` where the calendar says; Home Assistant's dialog marks the latter. */
   status?: string | null;
   _entityId?: string;
-  _entityLabel?: string;
+  _entityLabel?: string | string[];
   /**
    * The event as Home Assistant returned it, stamped before any repair, splitting or text
    * replacement and carried through to the rendered row.
@@ -1440,6 +1587,10 @@ export interface ResolvedLabel {
   type?: LabelType;
   /** Text alternative when the label draws as a picture; see `resolveLabelAlt`. */
   alt?: string;
+  /** The calendar whose entry wrote this label, which grid view names an icon or picture by. */
+  entityId?: string;
+  /** The person's entity id where this label is that person's picture. */
+  person?: string;
 }
 
 /**
@@ -1859,6 +2010,13 @@ export interface Translations {
    * parentheses around it are the card's.
    */
   durationTotal: string;
+  /**
+   * How long an event under way has left (`show_time_left`), with `{duration}` where the
+   * browser's words for it go: "{duration} left", "47 min left". Worded so nothing in it agrees
+   * with the number, since the duration can be one minute or many: an adverb ("noch {duration}",
+   * "{duration} kvar") or the event as the subject ("termina en {duration}").
+   */
+  timeLeft: string;
   /** The header toolbar's view switcher, one name per view. */
   viewList: string;
   viewColumns: string;
@@ -1874,6 +2032,12 @@ export interface Translations {
    * "Layout: {view}", "Layout: Month".
    */
   layoutCurrent: string;
+  /**
+   * The name and tooltip of the toolbar's button that opens the card full size
+   * (`toolbar.overlay`), and of a button of the configuration's own that does with no name of its
+   * own: "Open full size".
+   */
+  openFullSize: string;
   /**
    * What a month day says in its last line about the events it has no room for, with `{count}`
    * where their number goes: "+{count} more", "+2 more".

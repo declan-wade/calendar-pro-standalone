@@ -585,9 +585,58 @@ What that means when you work here:
   that pass in a fraction of their limit when the machine is quiet; rerun the file alone
   before treating it as a regression.
 
+### CI runs the suite in four jobs, and no file may outlast a job's share
+
+On CI, `npm test` runs in four jobs at once, each on its share of the suite (`VITEST_SHARD`
+in `ci.yml`), beside a fifth that runs every other gate; `lint-build`, the job `main`'s
+ruleset requires, waits for all of them. In one job the test step took 950 to 1,400 s, as one
+runner's three workers worked through about 2,260 s of test files, and a run took 18 to 26
+minutes; in four, each test step takes about 230 to 360 s, and a run about six and a half.
+Three things make the split work, and each constrains new tests:
+
+- **`scripts/vitest-sequencer.mjs` deals the files out by what they cost.** Vitest's own
+  sharding hashes file names into equal counts, which would have put 721 s of work in one job
+  and 351 s in another; and without a cache, which CI never has, it starts the largest files
+  by bytes first, so `editor-reachability.test.ts`, one 210 s test in a small file, started
+  736 s into a 946 s run and ended it. The sequencer weighs each file by `WEIGHTS`, CI's
+  measured seconds for every file over 10 s, deals the costliest first to the job holding the
+  least, and starts the costliest first in every run, locally too, where Vitest's own cached
+  durations take precedence. A file missing from the table still runs; it only counts as
+  1 s, so balance drifts as files grow. **Add a file to `WEIGHTS` once it takes 10 s on CI**,
+  reading the costliest files from the `lint-build` job's summary, which lists them on every
+  run, measured the way the table is: from a file's start to its end.
+- **A job cannot end before its longest file, and a file's tests run one after another.** So
+  a corpus walk too long for one job's share runs in files of its own:
+  `editor-warm-up-corpus-<n>.test.ts` (six), `editor-reachability-<n>.test.ts` (three),
+  `editor-field-index-walk-<n>.test.ts` and `editor-field-index-lift-<n>.test.ts` (five each,
+  one per workspace, since a check of each needs a workspace whole), identical files that read
+  their shard from their own name (`tests/helpers/file-shards.ts`).
+  Each walk's main file keeps what needs the whole corpus at once, and checks that every
+  shard has its file and that the shards take each state once, so a deleted or renamed shard
+  fails rather than leaving states unwalked. Split a new long walk the same way; shards as
+  tests of one file, as the warm-up's were, run one after another and save nothing.
+- **`lint-build` fails unless the shares add up to the suite.** Each job deals out the same
+  files and keeps its own share, so a job missing from the matrix, or a deal that dropped a
+  file, would leave files run nowhere while every job that ran is green.
+  `scripts/check-shards.mjs` compares what each job's JSON report says it ran with
+  `vitest list --filesOnly`, file by file. `tests/vitest-sequencer.test.ts` checks the deal
+  itself on the suite's own files, for one to eight jobs.
+
+Two things the split cannot fix, both measured. **One runner in four is usually slower**, 35 to
+40% on every file, and a different one each run, so the slowest job is that runner's rather than
+the deal's; `WEIGHTS` takes the lower of two runs so that it does not learn a slow runner as a
+heavy file. And **a worker on every core is slower than Vitest's own count**, one per core but
+one: with four workers on the four cores, every heavy file took 20 to 45% longer and two tests
+hit their 180 s limit, so `ci.yml` leaves the count to Vitest.
+
+Shard with care if you change any of this: `shard` and the JSON reporter are set in
+`vitest.config.mjs` from `VITEST_SHARD` and `VITEST_REPORT`, not passed as arguments, so that
+every job runs `npm test` itself, the command Check 20 in `check-docs.mjs` requires every gate
+list to name. `npm test` with neither set, as anywhere but CI, runs and reports as before.
+
 ### `scripts/`
 
-Thirteen files, and only three are reachable through `package.json`, so the rest are easy to
+Fifteen files, and only three are reachable through `package.json`, so the rest are easy to
 mistake for leftovers. They are not. What each one is:
 
 | Script                      | Kind           | How it runs                          |
@@ -595,6 +644,7 @@ mistake for leftovers. They are not. What each one is:
 | `check-bundle.mjs`          | gate           | `npm run check:bundle`               |
 | `check-docs.mjs`            | gate           | `npm run check:docs`                 |
 | `check-i18n.mjs`            | gate           | `npm run check:i18n`                 |
+| `check-shards.mjs`          | CI check       | `ci.yml`'s `lint-build` job          |
 | `compact-payloads.mjs`      | build library  | imported by `rollup.config.mjs`      |
 | `extract-release-notes.mjs` | release        | `release.yml`, stdout → release body |
 | `generate-en-gb.mjs`        | generator      | by hand — see below                  |
@@ -605,6 +655,7 @@ mistake for leftovers. They are not. What each one is:
 | `l10n-handoff.mjs`          | authoring tool | by hand, needs an HA frontend wheel  |
 | `vitest-guard.mjs`          | test library   | `vitest.config.mjs` and every fork   |
 | `vitest-limits.mjs`         | test library   | imported by `vitest.config.mjs`      |
+| `vitest-sequencer.mjs`      | test library   | imported by `vitest.config.mjs`      |
 
 `compact-payloads.mjs` subsets Day.js locale data for the card's relative-time-only API
 and packs the editor's English and translated string maps behind one shared key vector,
@@ -1247,12 +1298,13 @@ does, invited or not:
   disabled until enabled. That path is read from the HACS source and was not tried in a running
   Home Assistant.
 
-1. Leave `package.json` at the last stable version. Nothing is bumped or committed for a beta.
+1. Bump nothing and commit nothing for a beta. `package.json` holds the last stable version, or
+   the version the beta is of once release prep has bumped it on the integration branch.
 2. Tag a commit on `dev` or a `feature/*` branch `vX.Y.Z-beta.N`, N counting from 1, and push
    the tag. A tag runs the `release.yml` of its own commit, so the beta path exists only on
    commits that carry it. The workflow checks the commit is reachable from `origin/dev` or an
-   `origin/feature/*` branch, that `X.Y.Z` is newer than `package.json`'s version and not yet
-   tagged, stamps the beta version into `package.json` and both lockfile fields of its
+   `origin/feature/*` branch, that `X.Y.Z` is not older than `package.json`'s version and not
+   yet tagged, stamps the beta version into `package.json` and both lockfile fields of its
    throwaway checkout, runs lint, `tsc`, the build and `check:bundle`, checks every file carries
    the version, and creates a **draft** prerelease with the `.js` files and a placeholder
    body.
@@ -1375,13 +1427,28 @@ download would have to live outside the release assets entirely.
 
 ## CI
 
-- `ci.yml` — lint + build on every PR to `main`, `dev` or a `feature/**` branch. Also guards
-  the two release-infra
-  drifts nothing else can see: `package.json` disagreeing with either version field in
-  `package-lock.json`, and `.nvmrc` disagreeing with `.node-version`. Both run before the
-  install, so they fail in seconds. It also runs `docs:build`, so the site's own build
+- `ci.yml` — every npm gate on every PR to `main`, `dev` or a `feature/**` branch, in three
+  jobs: `gates` runs all but `npm test`; `test` runs `npm test` in four shares at once (see
+  _CI runs the suite in four jobs_); and `lint-build` waits for both, checks that the test
+  jobs ran every file between them, and fails unless every job succeeded. 🚨 **`lint-build`
+  is the status check `main`'s ruleset requires, by that exact name**, so never rename it, and
+  keep it `if: always()`: GitHub counts a required job that was skipped as passing, and a job
+  skipped because one it needs failed would otherwise let a red release PR merge. A newer push
+  to the same PR or branch cancels a run still going (`concurrency`), since each run holds six
+  of the twenty jobs the account's plan runs at once. `gates` also guards the two
+  release-infra drifts nothing else can see: `package.json` disagreeing with either version
+  field in `package-lock.json`, and `.nvmrc` disagreeing with `.node-version`. Both run before
+  the install, so they fail in seconds. It also runs `docs:build`, so the site's own build
   command is exercised on a pull request rather than first on `main` — see _Docs site
   deployment_.
+
+  **A bigger runner is not on offer, which is why the suite is split instead.** Larger
+  GitHub-hosted runners need a Team or Enterprise plan and are billed by the minute even for a
+  public repository, while standard ones are free here and run side by side; a self-hosted
+  runner would run pull requests from forks on a machine of our own. A standard Linux runner
+  has four cores and 16 GB, and the suite is far more work than that holds; four of them side
+  by side give it sixteen cores for nothing.
+
 - `hacs-validate.yml` — HACS validation on the same PR branches, plus `main` and nightly.
   Everything it validates is decided before a merge, so running it only on `main` meant a
   packaging mistake could only be found once `main` already carried it.
@@ -1489,26 +1556,36 @@ Neither has a workflow file, so neither shows up in `.github/workflows/`.
   a regression. The regex survives verbatim as the oracle in
   `tests/strip-html-tags.test.ts`, applied through `matchAll` rather than `replace`, and CodeQL
   may flag it there; read that file's docblock on it before acting on an alert that names it.
-- **Two Dependabot alerts are dismissed rather than fixed**: 31 (`deepmerge`, low) and 33
-  (`minimatch`, moderate, GHSA-g3hv-75wg-m249), both transitive and dev-only. 33 replaced 32,
-  which GitHub withdrew. Neither reaches `dist/`, and only this repository's own lint globs
-  and Rollup options reach them. The lockfile refresh above changes nothing for either.
-  `deepmerge` has no patched release at all, while `@rollup/plugin-node-resolve` still depends
-  on it. `minimatch` is patched only from 11.0.1, and in November 2026 the latest `eslint`
-  (10.14.0), `@eslint/config-array` (0.23.5) and `@typescript-eslint/typescript-estree`
-  (8.72.2) still require `^10`; `eslint-plugin-import-x` accepts 11 from 4.18.1, which also
-  stopped using the `makeRe` 11 removed. `@eslint/eslintrc` keeps a `minimatch` 3 of its own,
-  outside the advisory's range. Two `overrides` entries were tried on a scratch copy. One
-  forcing `minimatch` 11 everywhere stops ESLint loading its config: `@eslint/eslintrc`, which
-  `eslint.config.mjs` imports for `FlatCompat`, imports a default export 11 removed. One scoped
-  to the four packages above, with `eslint-plugin-import-x` at 4.18.1, lints exactly as 4.18.1
-  does without it (whose own `import-x/order` changes add warnings) and clears the advisory, but
-  holds `eslint`, `@eslint/config-array` and `typescript-estree` outside the `minimatch` range
-  they declare, so the alert stays dismissed. Several packages hold `minimatch` back, so ask npm
-  rather than any one of them: today the audit below offers only `npm audit fix --force` for
-  both, which for `minimatch` would install `eslint` 9.39.5. Revisit when it offers a fix for
-  either without `--force`. The lockfile refresh above then clears it, or Dependabot's monthly
-  tooling bump carries it:
+- **The `minimatch` alerts are cleared by the lockfile, and one is still dismissed on GitHub.**
+  Alert 33 (`minimatch`, GHSA-g3hv-75wg-m249, patched from 11.0.1) was dismissed while
+  `eslint-plugin-import-x` 4.17.1 carried a nested `minimatch` 10.2.6. Alert 35
+  (GHSA-c859-jr93-m5j4, patched from 11.0.8) was open against the same copy. Both are
+  dev-only and neither reaches `dist/`. `eslint-plugin-import-x` 4.19.0 nests `minimatch`
+  11.0.10, so no copy in the lockfile is inside either range any more: `eslint`,
+  `@eslint/config-array` and `@typescript-eslint/typescript-estree` already resolved 11.0.9,
+  and `@eslint/eslintrc` keeps a `minimatch` 3 of its own, outside both ranges. Alert 33 stays
+  dismissed on GitHub, which is harmless, and alert 35 closes once the lockfile reaches
+  `main`. Alert 31 (`deepmerge`) was withdrawn by GitHub; `@rollup/plugin-node-resolve` still
+  depends on `deepmerge` 4.3.1, and the audit no longer reports it.
+
+  `eslint-plugin-import-x` 4.18 and later compares `../x` and `./x` as whole strings in
+  `alphabetize`, which puts parent imports before sibling ones in a `['sibling', 'parent']`
+  group, the reverse of this repository's order. Left alone, that is hundreds of
+  `import-x/order` warnings, and `npm run lint` (which runs `--fix`) would rewrite hundreds
+  of files. `eslint.config.mjs` therefore pins the order: a shared `PARENT_AFTER_SIBLING`
+  path group ranks every `../` import just after the sibling group, so siblings first, each
+  group alphabetized, stays valid. Twelve files do not fit that order, in two blocks. Six
+  (five schemas and `views/quick-setup.ts`) put every parent before any sibling: their block
+  ranks `./` imports just after the parents, so `alphabetize` still checks them, externals
+  included, and none of their imports moves. The other six (`schemas/card.ts`,
+  `schemas/separators.ts` and four tests) mix parents and siblings, so no single sorted order
+  accepts them; their block keeps group order and the blank lines between groups but drops
+  `alphabetize`. Reordering those six and deleting that block is the cleaner end state. The
+  shared path group is a brace list of five `../` depths, because a bare `../**` pattern left
+  121 warnings.
+
+  Check the audit with npm itself, on the npm the docs build uses; a transitive advisory is
+  refreshed in the lockfile alone, never with `--force`:
 
   ```bash
   npx npm@11 audit --package-lock-only
@@ -2085,8 +2162,8 @@ the card's rule above, with four consequences for new code and tests:
   the field's page, or an entry's row for a calendar field (and opens a button's row),
   `openPanels` visits every page and every entry's, and `changeField` does the first for you. A form read off a page the editor has since left is
   kept by the harness and redrawn when the editor changes, so a test may still read it.
-  `tests/editor-reachability.test.ts` walks every present field to its page over the gate corpus
-  in every scope, which is what proves no field was lost to a page.
+  `tests/editor-reachability-<n>.test.ts` walk every present field to its page over the gate
+  corpus in every scope, which is what proves no field was lost to a page.
 - **The warm-up is load-bearing.** `ha-form` and `ha-selector` import an element the first time a
   form needs it, so a page or a row drawing its forms as it opens would draw them while those
   modules still load, and fill in late. The editor therefore draws one hidden form (`ha-form.ts` ›
@@ -2105,6 +2182,17 @@ the card's rule above, with four consequences for new code and tests:
   leaving such a selector out of that list, brings the late first draws back, and only Home
   Assistant shows them: the test suite cannot see a control fill in late, and its stand-ins draw
   only what they are written to draw.
+
+  Its search ends as the editor is removed (`_endWarmUp`), none starts while it is away, and one
+  starts again should it come back. Most test files define no `ha-form`, so every warm-up there
+  waits out its ten seconds, and Node's timers outlive the DOM globals happy-dom removes at a file's
+  end. Before this, each removed editor stayed in memory for those ten seconds with every page drawn
+  for it, about 60 MB, which ran `tests/editor-config-migration.test.ts` out of heap when run alone;
+  and a search that woke after the file ended failed CI on `HTMLElement is not defined` with every
+  test green. Lit still renders an update asked for before a removal, and a form drawn into a
+  removed editor draws nothing, so a search started then would find nothing missing and draw the
+  warm-up away unloaded; hence the connection check in `updated`. `tests/editor-warm-up.test.ts`
+  pins all three, so keep the run checks before each search and after each wait.
 
 ### The calendar list shows entries, grouped by calendar
 
@@ -2159,10 +2247,11 @@ and one begun on another layout's page adds that layout. A calendar option left 
 takes each layout's value, so its Reset names one only where those agree (`resetOutcome`'s
 `differs`). `tests/editor-entry-layouts.test.ts` and `tests/editor-search-jump.test.ts` pin it.
 
-**Two options belong to the calendar, not the entry**: `name` and `show_in_legend`
-(`entities.ts` › `CALENDAR_OPTIONS`), which the card reads from a calendar's first entry. So
-Remove leaves them on the entries that remain, Copy Settings does not carry them, and a re-pointed
-entry takes the new calendar's where that calendar already has entries, saying so on its page.
+**Three options belong to the calendar, not the entry**: `name`, `show_in_legend` and
+`hidden_by_default` (`entities.ts` › `CALENDAR_OPTIONS`), which the card reads from a calendar's
+first entry that sets them. So Remove leaves them on the entries that remain, Copy Settings does
+not carry them, and a re-pointed entry takes the new calendar's where that calendar already has
+entries, saying so on its page.
 
 **Removal splits along the same seam.** **Remove** on an entry, from its strip or its page's foot,
 drops that entry alone; **Remove** on a calendar row drops every entry the calendar has. Neither
@@ -2291,7 +2380,12 @@ whole label toggles it. A stored setting never folds, so its Reset is always in 
 anywhere but after Set. **A folded row is never
 empty**: where nothing is stored, it names what applies (`unset.ts`: "Same as …" for a setting
 that follows another, what it does for any other), and `tests/editor-folded-values.test.ts` walks
-every page, scope and entry for an empty one.
+every page, scope and entry for an empty one, on a card that stores only its calendars and on one
+that opens the gates most settings sit behind. A setting behind a gate is built only once its gate
+opens, so the first card alone never folds it; give a new gated setting with no default its words
+in `unset.ts`, and open its gate on the second card if that card does not already. Where what
+applies depends on the scope, as Grid's Event Color makes an event's weather the calendar's color,
+`unsetWord` reads the scope's resolved configuration, so the words follow each layout's defaults.
 
 Four things follow for new code:
 
