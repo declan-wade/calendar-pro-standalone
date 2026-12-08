@@ -118,8 +118,20 @@ const DENSITY = ['When Too Narrow', 'Minimum Day Width', 'Down To'];
  */
 const EVENTS_AREA = ['Events Area Height', 'Events Area Maximum Height'];
 
-function layoutOutline(view: Types.EffectiveView): string[] {
-  const config = buildConfig({ view, entities: [{ entity: 'calendar.anna' }] });
+/**
+ * A List card's height while it is compact: built in every layout beside Card Height and withheld
+ * outside List by `VIEW_SCOPE`, as the compact limits are.
+ */
+const COMPACT = ['Compact Height', 'Compact Maximum Height'];
+
+/**
+ * Calendar Lanes: built in every layout, last, and withheld outside Grid by `VIEW_SCOPE`; Minimum
+ * Lane Width only while the layout draws lanes.
+ */
+const LANES = ['Calendar Lanes'];
+
+function layoutOutline(view: Types.EffectiveView, overrides: Partial<Types.Config> = {}): string[] {
+  const config = buildConfig({ view, entities: [{ entity: 'calendar.anna' }], ...overrides });
   const ctx: SchemaCtx = { config, view, language: 'en' };
   const panel = PANELS.find((candidate) => candidate.id === 'layout');
   if (panel === undefined) {
@@ -153,8 +165,17 @@ describe('Layout panel structure', () => {
       'Most Events Side By Side',
       'Additional Card Spacing',
       'Card Height',
+      ...COMPACT,
       ...EVENTS_AREA,
       ...DENSITY,
+      ...LANES,
+    ]);
+    // Lanes on: how narrow one may be, and what List does once they no longer fit, which the
+    // builder builds in every layout and only List's page keeps (`VIEW_SCOPE`).
+    expect(layoutOutline('grid', { lanes: true }).slice(-3)).toEqual([
+      'Calendar Lanes',
+      'Minimum Lane Width',
+      'When Lanes Don’t Fit',
     ]);
   });
 
@@ -174,10 +195,11 @@ describe('Layout panel structure', () => {
       'Event Spacing',
       'Additional Card Spacing',
       'Card Height',
+      ...COMPACT,
       ...EVENTS_AREA,
     ];
-    expect(layoutOutline('list')).toEqual(expected);
-    expect(layoutOutline('column')).toEqual([...expected, ...DENSITY]);
+    expect(layoutOutline('list')).toEqual([...expected, ...LANES]);
+    expect(layoutOutline('column')).toEqual([...expected, ...DENSITY, ...LANES]);
   });
 });
 

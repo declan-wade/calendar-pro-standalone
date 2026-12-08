@@ -366,6 +366,20 @@ export function resolveLabelType(label: unknown, labelType?: unknown): LabelType
 }
 
 /**
+ * The parts of a calendar's label, in the order they are drawn: a single value is one part, and
+ * a list is each of its entries that is a word to read. Anything else, an empty string or a
+ * number included, draws nothing, as it does as a single value.
+ *
+ * @param label - `label` as a calendar's entry holds it
+ * @returns The parts, empty where there is nothing to draw
+ */
+export function labelParts(label: unknown): string[] {
+  if (typeof label === 'string') return label === '' ? [] : [label];
+  if (!Array.isArray(label)) return [];
+  return label.filter((part): part is string => typeof part === 'string' && part !== '');
+}
+
+/**
  * What the first day of the week adds to a query's identity: the resolved weekday, and only
  * where it moves the window, which is a week-relative `start_date`.
  *
@@ -388,6 +402,23 @@ export function resolveLabelType(label: unknown, labelType?: unknown): LabelType
  */
 export function firstDayKeyPart(startDate: string, firstDayOfWeek: number | undefined): string {
   return isWeekRelative(startDate) && firstDayOfWeek !== undefined ? `_fdw${firstDayOfWeek}` : '';
+}
+
+/**
+ * A `start_date` as a query's identity names it: an ISO date-time by its date alone, anything
+ * else as written. Shared by the card's query identity ({@link generateDeterministicId}) and the
+ * cache key (`getBaseCacheKey` in `events.ts`).
+ *
+ * Only a value that begins with a date loses what follows its `T`. Relative expressions are
+ * case-insensitive, so `Today+7`, `THU` and `START_OF_WEEK` hold a `T` of their own; cutting
+ * there once keyed them as no start date at all, or as a stray letter.
+ *
+ * @param startDate Start date as configured
+ * @returns Its part of the identity, empty where there is none
+ */
+export function startDateKeyPart(startDate: string | undefined): string {
+  if (!startDate) return '';
+  return /^\s*\d{4}-\d{1,2}-\d{1,2}(?=T)/.exec(startDate)?.[0] ?? startDate;
 }
 
 /**
@@ -416,18 +447,7 @@ export function generateDeterministicId(
     .sort()
     .join('_');
 
-  let normalizedStartDate = '';
-  if (startDate) {
-    try {
-      if (startDate.includes('T')) {
-        normalizedStartDate = startDate.split('T')[0];
-      } else {
-        normalizedStartDate = startDate;
-      }
-    } catch {
-      normalizedStartDate = startDate; // Fallback to original
-    }
-  }
+  const normalizedStartDate = startDateKeyPart(startDate);
 
   const startDatePart = normalizedStartDate ? `_${normalizedStartDate}` : '';
   const firstDayPart = firstDayKeyPart(normalizedStartDate, firstDayOfWeek);

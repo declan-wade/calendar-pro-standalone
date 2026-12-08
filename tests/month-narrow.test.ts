@@ -840,6 +840,41 @@ describe('the selected day', () => {
       .map(({ dialogParams }) => (dialogParams as PopoverParams).times?.start);
     expect(starts).toEqual([new Date(2026, 10, 19, 10), new Date(2026, 10, 19, 10)]);
   });
+
+  it('runs day_tap_action on its day from the list, named by the day, where it runs another', async () => {
+    const card = await mount(
+      {
+        day_tap_action: {
+          action: 'perform-action',
+          perform_action: 'script.add_shift',
+          data: { date: '{date}' },
+        },
+      },
+      375,
+    );
+    await tap(card, day(card, 19));
+
+    const header = root(card).querySelector<HTMLElement>('.month-day-list-header')!;
+    expect(header.getAttribute('role')).toBe('button');
+    expect(header.hasAttribute('aria-label')).toBe(false);
+    expect(header.hasAttribute('aria-describedby')).toBe(false);
+    await tap(card, header);
+    await tap(card, root(card).querySelector('.month-day-list-empty')!);
+
+    expect(dialogs.filter(({ dialogTag }) => dialogTag === EVENT_POPOVER_TAG)).toEqual([]);
+    expect(hassActions.map(({ config }) => config.tap_action)).toEqual([
+      {
+        action: 'perform-action',
+        perform_action: 'script.add_shift',
+        data: { date: '2026-11-19' },
+      },
+      {
+        action: 'perform-action',
+        perform_action: 'script.add_shift',
+        data: { date: '2026-11-19' },
+      },
+    ]);
+  });
 });
 
 describe('the time beside the title', () => {
@@ -1236,14 +1271,42 @@ describe('the list fitted to its room', () => {
     expect(rule('.calendar-card-pro.month-view .content-container')).toContain(
       'flex: var(--calendar-card-month-content-flex, 1 1 0)',
     );
-    // Nothing a month draws scrolls on its own, so the card's height scrolls the whole.
+    // Nothing a month draws scrolls on its own on a dashboard, so the card's height scrolls the
+    // whole. The one scroller is the list in the overlay, which scrolls its rows alone, keeps a
+    // scroll that reaches its end, and is ringed where it takes focus.
     const scrolls = declarations(cardStyles.cssText).filter(
       (d) =>
         d.selectors.some((selector) => selector.includes('month-day-list')) &&
         /^overflow/.test(d.property) &&
         /auto|scroll/.test(d.value),
     );
-    expect(scrolls).toEqual([]);
+    expect(scrolls.map((d) => [d.at, d.selectors, d.property, d.value])).toEqual([
+      [[], ['.month-day-list-rows.scrolls'], 'overflow', 'hidden auto'],
+    ]);
+    expect(rule('.month-day-list-rows.scrolls')).toEqual([
+      'overflow: hidden auto',
+      'overscroll-behavior: contain',
+      'clip-path: none',
+      'padding-block-end: var(--calendar-card-overlay-foot, 0px)',
+    ]);
+    // It runs to the overlay card's foot, under the device's home indicator, and keeps the foot's
+    // room inside its scroll; any other card in the overlay keeps the larger of its own padding
+    // and the indicator's room at its foot.
+    expect(rule(':host([in-overlay]) ha-card')).toEqual([
+      '--calendar-card-overlay-foot: max( calc(var(--calendar-card-spacing-additional) + 16px), var(--calendar-card-safe-area-bottom, 0px) )',
+      'padding-bottom: var(--calendar-card-overlay-foot)',
+    ]);
+    expect(rule(':host([in-overlay]) ha-card:has(.month-day-list-rows.scrolls)')).toEqual([
+      'padding-bottom: 0',
+    ]);
+    // Its pill floats just above where the rows come to rest.
+    expect(rule('.month-day-list-below')).toContain(
+      'bottom: calc(var(--calendar-card-overlay-foot, 0px) + 8px)',
+    );
+    expect(rule('.month-day-list-rows.scrolls:focus-visible')).toEqual([
+      'outline: 2px solid var(--calendar-card-line-color-vertical)',
+      'outline-offset: -2px',
+    ]);
     // The old room and its row are gone.
     expect(cardStyles.cssText).not.toContain('month-day-list-reserved');
     expect(cardStyles.cssText).not.toContain('--calendar-card-month-day-list-row');
@@ -1737,6 +1800,24 @@ describe('the day panel', () => {
     expect(params.anchor?.rect).toEqual(anchor.rect);
   });
 
+  it('runs day_tap_action on its day from its title, named by the day, where it runs another', async () => {
+    const { card, panel } = await open({
+      day_tap_action: { action: 'navigate', navigation_path: '/lovelace/shifts?day={date}' },
+    });
+    const title = panel!.shadowRoot!.querySelector<HTMLButtonElement>('.day-panel-title button')!;
+    expect(title.hasAttribute('aria-label')).toBe(false);
+    expect(title.hasAttribute('aria-describedby')).toBe(false);
+    expect(text(title)).toBe('Tuesday, November 10, 2026');
+
+    title.click();
+    await afterClose(card);
+    expect(isOpen(panel)).toBe(false);
+    expect(dialogs.filter(({ dialogTag }) => dialogTag === EVENT_POPOVER_TAG)).toEqual([]);
+    expect(hassActions.map(({ action, config }) => [action, config.tap_action])).toEqual([
+      ['tap', { action: 'navigate', navigation_path: '/lovelace/shifts?day=2026-11-10' }],
+    ]);
+  });
+
   it('keeps its title plain where a tap on a day adds nothing', async () => {
     const { panel } = await open({ tap_action: { action: 'more-info' } });
     expect(panel!.shadowRoot!.querySelector('.day-panel-title button')).toBeNull();
@@ -1900,7 +1981,14 @@ describe('the day panel', () => {
     });
     const rows = panel!.shadowRoot!.querySelector('.day-panel-rows')!;
     expect(rows.querySelectorAll('td.event').length).toBeGreaterThan(5);
-    for (const part of ['.description', '.time-countdown', '.progress-bar', '.allday-badge']) {
+    for (const part of [
+      '.description',
+      '.time-countdown',
+      '.progress-bar',
+      '.allday-badge',
+      '.allday-title-pill',
+      '.pill-labels',
+    ]) {
       expect([part, rows.querySelectorAll(part).length]).toEqual([part, 0]);
     }
     // The control: the location is drawn, as Show Location's default says.
@@ -2165,5 +2253,87 @@ describe('today’s tile selected in a narrow month', () => {
     expect(day(plain, 18).querySelector<HTMLElement>('.day.today-tile')!.style.color).toBe(
       'var(--calendar-card-today-indicator-ink)',
     );
+  });
+});
+
+describe('one weight for every event title in a layout (backlog item 680)', () => {
+  /** The computed weight of each event title drawn in a root. */
+  const weights = (scope: ParentNode) =>
+    [
+      ...scope.querySelectorAll<HTMLElement>('.event-title, .grid-banner-title, .month-line-title'),
+    ].map((title) => getComputedStyle(title).fontWeight);
+  /** Titles are drawn there, every one at `weight`. */
+  const allAt = (scope: ParentNode, weight: string, where: string) => {
+    const all = weights(scope);
+    expect(all.length, where).toBeGreaterThan(0);
+    expect([...new Set(all)], where).toEqual([weight]);
+  };
+
+  it.each(['list', 'column', 'grid'])('draws %s’s titles at 500', async (view) => {
+    const card = await mount({ view, days_to_show: 7 });
+    allAt(root(card), '500', view);
+    if (view === 'grid') expect(root(card).querySelector('.grid-banner-title')).not.toBeNull();
+  });
+
+  it('draws a wide month’s lines and bars at 400, its Day Panel at 500', async () => {
+    const manager = playDialogManager();
+    const card = await mount();
+    allAt(root(card), '400', 'wide month');
+    expect(root(card).querySelector('.month-bar .grid-banner-title')).not.toBeNull();
+    root(card).querySelector<HTMLElement>('.month-more')!.click();
+    await settle(card);
+    allAt(manager.panel()!.shadowRoot!, '500', 'Day Panel');
+  });
+
+  it('draws the narrow month’s Day List at 500', async () => {
+    const card = await mount({}, 375);
+    await tap(card, day(card, 10));
+    allAt(root(card).querySelector('.month-day-list')!, '500', 'Day List');
+  });
+
+  it('moves every title of a layout together with --calendar-card-font-weight-event', async () => {
+    const card = await mount({ view: 'grid', days_to_show: 7 });
+    card.style.setProperty('--calendar-card-font-weight-event', '600');
+    allAt(root(card), '600', 'grid');
+  });
+
+  it('lets a card-mod rule on a month line’s title set its weight, as before the property', async () => {
+    // The title declared no weight before it read the property, so a rule naming its class won;
+    // the card's own sheet, adopted after card-mod's style, must still lose to it.
+    const card = await mount();
+    const style = document.createElement('style');
+    style.textContent = '.month-line-title { font-weight: 700; }';
+    root(card).prepend(style);
+    const lines = [...root(card).querySelectorAll<HTMLElement>('.month-line .month-line-title')];
+    expect(lines.length).toBeGreaterThan(0);
+    expect([...new Set(lines.map((title) => getComputedStyle(title).fontWeight))]).toEqual(['700']);
+  });
+
+  it('reads the weight from the one property in every title rule', () => {
+    // A title rule with a weight of its own, or none, falls out of step with the rest the moment
+    // a layout or a theme sets the property. List's all-day title pill stands apart on purpose, a
+    // step lighter beside its border and color.
+    const TITLES = /\.(event-title|grid-banner-title|grid-banner-duration|month-line-title)$/;
+    const SHARED = 'var(--calendar-card-font-weight-event, 500)';
+    // A rule held at no specificity, `:where(…)`, counts as its selector: it reads the property
+    // all the same.
+    const bare = (selector: string) => selector.replace(/^:where\((.*)\)$/, '$1');
+    const titled = declarations(cardStyles.cssText)
+      .filter(({ property }) => property === 'font-weight')
+      .flatMap(({ selectors, value }) =>
+        selectors
+          .map(bare)
+          .filter((selector) => TITLES.test(selector))
+          .map((selector) => `${selector}: ${value}`),
+      );
+    expect(titled.filter((each) => !each.endsWith(`: ${SHARED}`))).toEqual([]);
+    for (const selector of [
+      '.event-title',
+      '.grid-banner-title',
+      '.grid-banner-duration',
+      '.month-line-title',
+    ]) {
+      expect(titled, selector).toContain(`${selector}: ${SHARED}`);
+    }
   });
 });

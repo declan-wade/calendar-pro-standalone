@@ -26,7 +26,8 @@ editor names these the same way on every Month page: **Wide Month**, **Narrow Mo
 
 The month's heading and paging by month, with the arrows, a swipe or Page Up and Page Down,
 come with the [toolbar](/features/header-toolbar); without it the card shows the six weeks of
-the month it opens on.
+the month it opens on. To show the coming weeks rather than a calendar month, see
+[The Coming Weeks](#the-coming-weeks).
 
 In the [visual editor](/features/editor#options-for-the-selected-view), the circle on a layout's
 row under **Layouts** chooses the layout the card opens with. Select the **Month** row itself to
@@ -45,7 +46,8 @@ today, and `start_date: 2027-01-15` opens January 2027.
   days, or next month on its last.
 - **Always six rows.** Six weeks hold any month, whichever day its 1st falls on: the 1st is
   always in the first row, and the weeks after the month's last are drawn below it. The six share
-  the card's height, which paging never changes.
+  the card's height, which paging never changes. [The coming weeks](#the-coming-weeks) may draw
+  fewer.
 - **The toolbar's heading names one month:** the one with the most days on screen. Its tooltip
   gives the exact dates the six weeks span.
 - **Days of the months around it** are dimmed and keep their events, and the 1st of each month
@@ -78,6 +80,52 @@ while that month is today's, and otherwise by the month it goes to, such as "Jan
 - **Search** pages to the month of the event you pick, and opens the day's list where the
   event is behind "+N more", or selects its day on a [narrow month](#the-narrow-month).
 
+## ⏩ The Coming Weeks
+
+`month → start: week` shows the coming weeks instead of a calendar month: the first row is the
+week holding `start_date`, or today's week, and `month → weeks` sets how many weeks follow it, so
+a wall tablet can keep the next four weeks in view all month long.
+
+<img src="https://raw.githubusercontent.com/alexpfau/calendar-card-pro/main/.github/img/example_month_coming_weeks.png" alt="A wide month card showing four weeks from Monday, October 19 to Sunday, November 15 rather than the calendar month: its heading reads October 2026, Wednesday the 21st is today, no day is dimmed, and November 1 carries its month's name where the new month begins" width="1100"><br>
+
+```yaml
+view: month
+month:
+  start: week
+  weeks: 4
+```
+
+| Option          | Type   | Default | Description                                                                                  |
+| --------------- | ------ | ------- | -------------------------------------------------------------------------------------------- |
+| `month → start` | string | `month` | `month`: the first row is the week of the 1st. `week`: it is the week holding the start date |
+| `month → weeks` | number | `6`     | How many weeks `start: week` shows, `1` to `6`; a calendar month always shows six            |
+
+In the visual editor they are **First Week** and **Weeks Shown**, under **Date Range** on Month's
+Which Events.
+
+- **The first row** is the week holding `start_date`, as the other layouts start on it. Without a
+  `start_date`, and for Tomorrow and Start of Week, it is today's week, so the weeks move on each
+  Monday, or on the first day of your week.
+- **Fewer weeks are taller.** The weeks share the card's height, which stays as
+  [How Tall the Month Is](#how-tall-the-month-is) describes, so each of four weeks holds more
+  events than each of six. On a [narrow month](#the-narrow-month) they leave the Day List more room.
+- **Paging moves a whole page**, every week shown at once, as the other layouts page by their
+  days, and so does a swipe, or Page Up and Page Down. The date picker and search open the page,
+  lined up with home, that holds the day; a layout switch opens the weeks from the day it carries.
+- **No day is dimmed:** the weeks are not one month, so each 1st keeps its month's name, such as
+  "1 Dec", to show where a month begins. On a [narrow month](#the-narrow-month) the short month sits
+  over the 1st's number, inside its box, so the week keeps its height; both are set smaller to fit
+  (see [Text Sizes](#text-sizes)). `show_month: false` leaves both out.
+- **The heading names the month of the first day shown**, the one at the top left, so four
+  weeks from November 23 read "November 2026", and its tooltip gives the exact dates. The date
+  picker opens on that day. The home button is called "Today" while home holds today, and
+  otherwise by its first day, such as "Mon, Jan 11".
+
+::: details Which Day a Narrow Month Lists
+At home a [narrow month](#the-narrow-month) lists `start_date`, or today, as a calendar month
+does. Paged away, it lists today where the page holds it, and otherwise the page's first day.
+:::
+
 ## 🟦 Bars & Lines
 
 Each day lists its timed events one line each, and an event that covers whole days is a bar
@@ -91,7 +139,8 @@ across them, as Grid's all-day band draws it.
   touches, the later one reading "until 01:30".
 - **A bar** is an all-day or multi-day event, in its calendar's color. One all-day day is a short
   bar of its own; a longer event spans its days and starts again, with its title, at the start
-  of each row it continues on.
+  of each row it continues on. Its title is set in the lines' weight, a step lighter than Grid's
+  banners and the titles of other layouts, as every title in the month's days is.
 - **Bars come first**, then each day's lines by their start time, so a bar keeps one line across
   its week.
 
@@ -101,7 +150,10 @@ Bars are filled, as Grid's banners are, so they start from two values of their o
   other value reaches the bars as it reaches the lines.
 - **Text in the calendar's color.** Where `event_color` and `time_color` hold their default
   values, a bar's title and times take its calendar's color, even when those defaults are
-  written out. Any other color reaches the bars as written.
+  written out. Any other color reaches the bars as written. A calendar's own
+  [`color`](/features/core-settings#available-options-for-entity-configuration-objects) sets a
+  bar's title, as it sets a line's; the times keep the card's colors. Because a bar sits on a tint of
+  the accent, its title's color is mixed toward your theme's text color to stay readable there.
 
 Set either at the top level or in `month:`.
 
@@ -284,6 +336,11 @@ month:
 
 See [How Tall the Month Is](#how-tall-the-month-is) for the heights and the maximum.
 
+When the card is [opened full size](/features/actions#opening-the-card-full-size), the list shows
+every event of the day instead and scrolls them, while the weeks above it stay where they are. A
+"+N more" with an arrow floats at its foot while events are still below, and a tap on it scrolls
+down.
+
 - **Times sit beside the titles**, whatever `time_position` says, as a phone's day list puts them:
   a row is a line shorter, and the times line up at its end.
 - **Each detail keeps to one line**: a title too long for the line beside its time ends in "…",
@@ -291,7 +348,7 @@ See [How Tall the Month Is](#how-tall-the-month-is) for the heights and the maxi
   forecast sits on the title's line, before the time, and the location takes a line of its own.
   The panel shows them in full.
 - **A row holds a title, a time, a location and a forecast.** The description, the countdown,
-  the progress bar and the all-day badge are left to the
+  time left, the progress bar and the all-day badge are left to the
   [event details](/features/actions#event-details) a tap on an event opens; see
   [below](#options-that-do-nothing-in-month-view).
 - **"+N more" is a button** in the tab order, after the month. Closing the panel it opens brings
@@ -316,7 +373,8 @@ limit.
   the ones the weeks read, under each heading. The few only the wide month's days draw, the month's
   name beside a 1st and the banners of long timed events, it marks **Wide Month**.
 - **On a card too short** to show the weeks, the day's name and "+N more", the weeks and the
-  list scroll as one inside the card; nothing inside the list scrolls.
+  list scroll as one inside the card; nothing inside the list scrolls, except when the card is
+  opened full size.
 - **What fits.** The list keeps the day's order, so a later, shorter event never jumps ahead of
   an earlier one that does not fit. It fits again when the room or the events change size, as
   when the card is resized. Where not even one event fits beside "+N more", the list shows
@@ -329,8 +387,9 @@ limit.
 The month is one stop in the tab order. The arrow keys move a day or a week, and Home and End go
 to the ends of the week. With the toolbar's
 [date navigation](/features/header-toolbar#paging-through-dates), Page Up and Page Down go to the
-month before or after the one shown, on the same date where it has one, and an arrow past the
-weeks drawn pages there too. Enter or Space opens the day's list in a panel, or on a narrow month
+month before or after the one shown, on the same date where it has one, or with
+[the coming weeks](#the-coming-weeks) to the page before or after, on the same weekday in the
+same row, and an arrow past the weeks drawn pages there too. Enter or Space opens the day's list in a panel, or on a narrow month
 selects the day. Each day is announced with its full date and how many events it holds, and on a
 wide month as opening a dialog. Rotating or zooming between the wide and narrow month keeps focus
 on your day.
@@ -403,7 +462,9 @@ In the visual editor they are **Weekend Shading** and **Today Shading** on Month
 titles and 10px times, so a day a seventh of the card wide keeps more of each title and more of
 its events. A day's number takes `day_font_size` and the month named on a 1st `month_font_size`,
 as a list's dates do, and the month's own defaults for them, the weekday names and the week
-numbers are sized with its titles.
+numbers are sized with its titles. Where a narrow month's coming weeks name a month over its 1st,
+both are set smaller to fit the number's box: the number at seven eighths of `day_font_size`, and
+the month at five eighths of `month_font_size`, never more than three quarters of `day_font_size`.
 
 ```yaml
 view: month
@@ -413,14 +474,14 @@ month:
   day_font_size: 18px
 ```
 
-| Option                         | Type   | Default  | Description                                                                                   |
-| ------------------------------ | ------ | -------- | --------------------------------------------------------------------------------------------- |
-| `month → cell_event_font_size` | string | `12px`   | A line's title and calendar label, a bar's title, and a day's "+N more", in the wide month    |
-| `month → cell_time_font_size`  | string | `10px`   | A line's time, and a bar's times and length, in the wide month                                |
-| `day_font_size`                | string | `16px`   | Each day's number, in both forms; Month's own default, which only `month:` changes            |
-| `weekday_font_size`            | string | `16px`   | The weekday names over the columns and a day list's heading; Month's own default              |
-| `week_number_font_size`        | string | `13.5px` | The week numbers, in the first day's corner or the narrow month's gutter; Month's own default |
-| `month_font_size`              | string | `16px`   | The month named beside the number on a 1st, at the number's size; Month's own default         |
+| Option                         | Type   | Default  | Description                                                                                                                                         |
+| ------------------------------ | ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `month → cell_event_font_size` | string | `12px`   | A line's title and calendar label, a bar's title, and a day's "+N more", in the wide month                                                          |
+| `month → cell_time_font_size`  | string | `10px`   | A line's time, and a bar's times and length, in the wide month                                                                                      |
+| `day_font_size`                | string | `16px`   | Each day's number, in both forms; Month's own default, which only `month:` changes                                                                  |
+| `weekday_font_size`            | string | `16px`   | The weekday names over the columns and a day list's heading; Month's own default                                                                    |
+| `week_number_font_size`        | string | `13.5px` | The week numbers, in the first day's corner or the narrow month's gutter; Month's own default                                                       |
+| `month_font_size`              | string | `16px`   | The month named beside the number on a 1st, at the number's size, and over it in a narrow month's coming weeks, smaller to fit; Month's own default |
 
 In the visual editor the two cell sizes are **Event Font Size in Wide Month** and **Time Font Size
 in Wide Month** on Month's Event Appearance, beside the sizes the Day List and the Day Panel take.
@@ -438,7 +499,7 @@ in Wide Month** on Month's Event Appearance, beside the sizes the Day List and t
 
 The toolbar's [view switcher](/features/header-toolbar#switching-between-layouts) offers Month
 with the other layouts by default. Month shows six weeks, so a card that can switch to it loads
-those six weeks with its own days. To keep a card's loading small, name the layouts the switcher
+those weeks with its own days. To keep a card's loading small, name the layouts the switcher
 offers in `view_switcher_layouts` and leave Month out:
 
 ```yaml
@@ -523,28 +584,29 @@ day's list and the panel alike. Set any of the five inside `month:` to change it
 These options have no effect while the card draws a month, and the visual editor leaves them out
 of Month's pages. Stored values are kept for the layouts they apply to.
 
-| Options                                                                                                                                        | In Month View                                                                                              |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `height`, `max_height`                                                                                                                         | Month sizes its whole card with `card_height`; see [How Tall the Month Is](#how-tall-the-month-is)         |
-| `days_to_show`                                                                                                                                 | A month always shows six weeks                                                                             |
-| `show_empty_days`, `show_empty_today`, `empty_day_text`, `empty_day_color`                                                                     | Every day of the six weeks is drawn, events or not, so there is no empty day to hide or fill               |
-| `split_multiday_events`                                                                                                                        | A long event is one [bar](#bars-lines) across its days, and the day's list shows it on every day it covers |
-| `show_multiday_allday_time`                                                                                                                    | The day's list and the panel split every multi-day event, and a bar's length follows `show_duration`       |
-| `compact_events_to_show`, `compact_days_to_show`, `compact_events_complete_days`, `event_order`, `skip_first_events`                           | List-only: they shape a list card, and the [Day List](#the-day-list) always shows the whole day in order   |
-| `date_vertical_alignment`, `today_indicator_position`                                                                                          | List-only: they describe the list layout's date cell                                                       |
-| `day_spacing`                                                                                                                                  | Events sit on the week's lines, and hairlines divide the days                                              |
-| `day_separator_width`, `day_separator_color`, `week_separator_width`, `week_separator_color`, `month_separator_width`, `month_separator_color` | The month rules its days and weeks with hairlines of its own                                               |
-| `month_separator_label`, `month_separator_label_color`, `month_separator_label_font_size`                                                      | List-only: they name a month on the list layout's month separator, which month view does not draw          |
-| `today_date_scale`, `past_date_scale`                                                                                                          | Every day's date is set at one size, today's and past days' included                                       |
-| `today_indicator_size`, `today_weekday_color`                                                                                                  | Today is marked by its tile, and the weekday names stand once over their columns                           |
-| `week_number_background_color`                                                                                                                 | [Week numbers](#week-numbers) are plain text                                                               |
-| `time_position`                                                                                                                                | [A day's list](#the-day-list) always puts each time beside its title                                       |
-| `time_icon_size`                                                                                                                               | No clock is drawn beside a time                                                                            |
-| `show_description`, `show_description_allday`, `description_font_size`, `description_color`, `description_icon_size`, `description_max_lines`  | A day's list and the panel leave descriptions to the [event details](/features/actions#event-details)      |
-| `show_countdown`, `show_countdown_allday`, `countdown_max_days`, `countdown_exact_days`                                                        | A row shows no countdown: the day's name heads the list                                                    |
-| `show_progress_bar`, `progress_bar_color`, `progress_bar_height`, `progress_bar_width`                                                         | A row shows no progress bar and no "Day 2 of 3"                                                            |
-| `allday_badge`, `allday_badge_style`, `allday_badge_color`                                                                                     | An all-day event says "All day" in its time and comes first, so it carries no badge                        |
-| `title_max_lines`, `time_max_lines`, `location_max_lines`, `event_icon_vertical_alignment`                                                     | Each part keeps to one line in [the day's list](#the-day-list) and runs in full in the panel               |
+| Options                                                                                                                                                                | In Month View                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `height`, `max_height`                                                                                                                                                 | Month sizes its whole card with `card_height`; see [How Tall the Month Is](#how-tall-the-month-is)          |
+| `days_to_show`                                                                                                                                                         | A month shows six weeks, or `month → weeks` with [the coming weeks](#the-coming-weeks)                      |
+| `show_empty_days`, `show_empty_today`, `empty_day_text`, `empty_day_color`                                                                                             | Every day of the weeks is drawn, events or not, so there is no empty day to hide or fill                    |
+| `split_multiday_events`                                                                                                                                                | A long event is one [bar](#bars-lines) across its days, and the day's list shows it on every day it covers  |
+| `show_multiday_allday_time`                                                                                                                                            | The day's list and the panel split every multi-day event, and a bar's length follows `show_duration`        |
+| `compact_events_to_show`, `compact_days_to_show`, `compact_events_complete_days`, `compact_card_height`, `compact_card_max_height`, `event_order`, `skip_first_events` | List-only: they shape a list card, and the [Day List](#the-day-list) always shows the whole day in order    |
+| `date_vertical_alignment`, `today_indicator_position`                                                                                                                  | List-only: they describe the list layout's date cell                                                        |
+| `day_spacing`                                                                                                                                                          | Events sit on the week's lines, and hairlines divide the days                                               |
+| `day_separator_width`, `day_separator_color`, `week_separator_width`, `week_separator_color`, `month_separator_width`, `month_separator_color`                         | The month rules its days and weeks with hairlines of its own                                                |
+| `month_separator_label`, `month_separator_label_color`, `month_separator_label_font_size`                                                                              | List-only: they name a month on the list layout's month separator, which month view does not draw           |
+| `today_date_scale`, `past_date_scale`                                                                                                                                  | Every day's date is set at one size, today's and past days' included                                        |
+| `today_indicator_size`, `today_weekday_color`                                                                                                                          | Today is marked by its tile, and the weekday names stand once over their columns                            |
+| `week_number_background_color`                                                                                                                                         | [Week numbers](#week-numbers) are plain text                                                                |
+| `time_position`                                                                                                                                                        | [A day's list](#the-day-list) always puts each time beside its title                                        |
+| `time_icon_size`                                                                                                                                                       | No clock is drawn beside a time                                                                             |
+| `show_description`, `show_description_allday`, `description_font_size`, `description_color`, `description_icon_size`, `description_max_lines`                          | A day's list and the panel leave descriptions to the [event details](/features/actions#event-details)       |
+| `show_countdown`, `show_countdown_allday`, `countdown_max_days`, `countdown_exact_days`, `show_time_left`                                                              | A row shows no countdown and no time left, a calendar's own setting included: the day's name heads the list |
+| `show_progress_bar`, `progress_bar_color`, `progress_bar_height`, `progress_bar_width`                                                                                 | A row shows no progress bar and no "Day 2 of 3"                                                             |
+| `allday_badge`, `allday_badge_style`, `allday_badge_color`                                                                                                             | An all-day event says "All day" in its time and comes first, so it carries no badge                         |
+| `title_max_lines`, `time_max_lines`, `location_max_lines`, `event_icon_vertical_alignment`                                                                             | Each part keeps to one line in [the day's list](#the-day-list) and runs in full in the panel                |
+| `lanes`, `min_lane_width`, `lanes_fallback`, `lane_separator_width`, `lane_separator_color`, and a calendar's `lane`                                                   | A day is a few lines tall, with no room to divide among [lanes](/features/lanes)                            |
 
 To edit any of these, open a layout they apply to under **Layouts**, which leaves the card's
 layout as it is; see [Options for the Selected View](/features/editor#options-for-the-selected-view).

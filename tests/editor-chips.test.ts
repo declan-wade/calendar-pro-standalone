@@ -5,7 +5,7 @@
  *
  * Which fields are chips is the page registry's, each chip's short label `chips.ts`'s, and which
  * chips a scope offers comes from the universe for it; the first two are pinned by value and
- * against each other, the third against `field-index.ts` › `universeIndex` itself. The rest is
+ * against each other, the third against `universe.ts` › `universeIndex` itself. The rest is
  * read off the mounted editor: what is drawn, pressed, unpressable and why, the line naming where
  * the stored parts live, and what each press, pick and Reset writes.
  */
@@ -16,14 +16,15 @@ import {
   changeField,
   editLayout,
   goPage,
+  keysOf,
   lastConfig,
   mountEditor,
   openPageOf,
 } from './helpers/editor-host';
 import * as Config from '../src/config/config';
 import { CHIP_LABELS, chipFields, inScope } from '../src/rendering/editor/chips';
-import { universeIndex } from '../src/rendering/editor/field-index';
 import { EDITOR_STRINGS } from '../src/rendering/editor/strings';
+import { universeIndex } from '../src/rendering/editor/universe';
 import { WORKSPACES } from '../src/rendering/editor/workspace';
 
 type Editor = Awaited<ReturnType<typeof mountEditor>>;
@@ -34,6 +35,7 @@ const PARTS = [
   'events:show_location',
   'events:show_description',
   'events:show_countdown',
+  'events:show_time_left',
   'events:show_progress_bar',
   'events:show_duration',
   'events:show_now_indicator',
@@ -46,7 +48,16 @@ const CONTROLS = [
   'card:toolbar.reset',
   'card:toolbar.refresh',
   'card:toolbar.search',
+  'card:toolbar.overlay',
   'card:toolbar.navigation',
+  // The full-size card's, on Full-Size Settings: the same controls but Open Full Size.
+  'actions:overlay.toolbar.add_event',
+  'actions:overlay.toolbar.view_switcher',
+  'actions:overlay.toolbar.legend',
+  'actions:overlay.toolbar.reset',
+  'actions:overlay.toolbar.refresh',
+  'actions:overlay.toolbar.search',
+  'actions:overlay.toolbar.navigation',
 ];
 
 afterEach(() => document.body.replaceChildren());
@@ -132,6 +143,7 @@ describe('which fields are chips', () => {
       'events:show_location': 'location',
       'events:show_description': 'description',
       'events:show_countdown': 'chip.countdown',
+      'events:show_time_left': 'chip.time_left',
       'events:show_progress_bar': 'chip.progress_bar',
       'events:show_duration': 'chip.duration',
       'events:show_now_indicator': 'chip.now',
@@ -141,7 +153,15 @@ describe('which fields are chips', () => {
       'card:toolbar.reset': 'toolbar.controls.reset',
       'card:toolbar.refresh': 'toolbar.controls.refresh',
       'card:toolbar.search': 'toolbar.controls.search',
+      'card:toolbar.overlay': 'toolbar.controls.overlay',
       'card:toolbar.navigation': 'toolbar.navigation',
+      'actions:overlay.toolbar.add_event': 'toolbar.controls.add_event',
+      'actions:overlay.toolbar.view_switcher': 'toolbar.view_switcher',
+      'actions:overlay.toolbar.legend': 'toolbar.legend',
+      'actions:overlay.toolbar.reset': 'toolbar.controls.reset',
+      'actions:overlay.toolbar.refresh': 'toolbar.controls.refresh',
+      'actions:overlay.toolbar.search': 'toolbar.controls.search',
+      'actions:overlay.toolbar.navigation': 'toolbar.navigation',
     });
     expect(chipFields('parts')).toEqual(PARTS);
     expect(chipFields('toolbar')).toEqual(CONTROLS);
@@ -152,9 +172,18 @@ describe('which fields are chips', () => {
       'Location',
       'Description',
       'Countdown',
+      'Time Left',
       'Progress Bar',
       'Duration',
       'Now',
+      'Add Event',
+      'View Switcher',
+      'Calendar Filter',
+      'Reset',
+      'Refresh',
+      'Search',
+      'Open Full Size',
+      'Date Navigation',
       'Add Event',
       'View Switcher',
       'Calendar Filter',
@@ -177,7 +206,7 @@ describe('which fields are chips', () => {
     expect(offered).toEqual(universe);
     // The denominator, and the one difference: Now is not offered in Grid.
     const grid = Object.fromEntries(offered)['grid'] as string[];
-    expect(grid).toHaveLength(14);
+    expect(grid).toHaveLength(23);
     expect(Object.keys(CHIP_LABELS).filter((id) => !grid.includes(id))).toEqual([
       'events:show_now_indicator',
     ]);
@@ -195,6 +224,7 @@ describe('the event-part chips', () => {
       'Location ✓',
       'Description',
       'Countdown',
+      'Time Left',
       'Progress Bar',
       'Duration',
       'Now ✓',
@@ -220,6 +250,7 @@ describe('the event-part chips', () => {
       'Location',
       'Description',
       'Countdown',
+      'Time Left',
       'Progress Bar',
       'Duration',
     ]);
@@ -228,7 +259,7 @@ describe('the event-part chips', () => {
     // In All Layouts, which offers every part, no line.
     await editLayout(editor, 'shared');
     await goPage(editor, 'events');
-    expect(chips(editor, 'Visible Event Parts')).toHaveLength(8);
+    expect(chips(editor, 'Visible Event Parts')).toHaveLength(9);
     expect(lines(editor).some((line) => line.startsWith('Not in'))).toBe(false);
   });
 
@@ -268,7 +299,7 @@ describe('the event-part chips', () => {
       'End Time (Needs Time)',
       'Location ✓',
     ]);
-    expect(read(editor, 'Visible Event Parts')[6]).toBe('Duration (Needs Time)');
+    expect(read(editor, 'Visible Event Parts')[7]).toBe('Duration (Needs Time)');
     const end = chips(editor, 'Visible Event Parts')[1];
     // Still focusable, and not pressed, though its own value is on.
     expect(end.disabled).toBe(false);
@@ -383,6 +414,46 @@ describe('the event-part chips', () => {
   });
 });
 
+describe('the event-part chips, a calendar setting its own (backlog item 612)', () => {
+  /** The line under the parts naming each calendar that sets its own, and its links. */
+  const calendarsLine = (editor: Editor) => {
+    const line = editor.shadowRoot!.querySelector<HTMLElement>(
+      '[data-heading="heading_details"] > .field-line .field-note',
+    );
+    return {
+      text: line?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+      links: [...(line?.querySelectorAll<HTMLButtonElement>('button') ?? [])],
+    };
+  };
+
+  it('names each calendar with the parts it sets, in the card’s order, and opens it', async () => {
+    const editor = await mount({
+      entities: [
+        'calendar.anna',
+        { entity: 'calendar.bin_day', show_time_left: true },
+        { entity: 'calendar.ben', show_location: false, show_countdown: true },
+      ],
+    });
+    await goPage(editor, 'events');
+    const { text, links } = calendarsLine(editor);
+    expect(text).toBe(
+      'Set on Calendars: calendar.bin_day (Time Left) calendar.ben (Location, Countdown)',
+    );
+    const ben = keysOf(editor, 'entry')[2];
+    links[1]!.click();
+    await editor.updateComplete;
+    expect(editor.shadowRoot!.querySelector(`[data-page="entry:${ben}"]`)).not.toBeNull();
+  });
+
+  it('draws no such line where no calendar sets a part', async () => {
+    const editor = await mount({
+      entities: ['calendar.anna', { entity: 'calendar.ben', accent_color: '#64b5f6' }],
+    });
+    await goPage(editor, 'events');
+    expect(calendarsLine(editor).text).toBe('');
+  });
+});
+
 describe('the toolbar on Card & Header', () => {
   it('draws the controls as chips only while the toolbar is shown, under Show Toolbar', async () => {
     const editor = await mount();
@@ -398,6 +469,7 @@ describe('the toolbar on Card & Header', () => {
       'Reset',
       'Refresh ✓',
       'Search ✓',
+      'Open Full Size',
       'Date Navigation ✓',
     ]);
     const heading = editor.shadowRoot!.querySelector('[data-heading="heading_toolbar"]')!;

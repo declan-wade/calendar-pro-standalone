@@ -2,11 +2,11 @@
 
 The header toolbar puts the card's own controls in its header, for anyone at the dashboard:
 arrows to page through the dates, a view switcher, a calendar filter, refresh, search, an
-add-event button and buttons of your own.
+add-event button, a button that opens the card full size, and buttons of your own.
 
 ## 🧰 Turning the Toolbar On
 
-One option turns the toolbar on, with every control in it except reset.
+One option turns the toolbar on, with every control in it except reset and the full-size button.
 
 <img src="https://raw.githubusercontent.com/alexpfau/calendar-card-pro/main/.github/img/story_family_hub_screens.png" alt="One card with its toolbar at two widths: a phone in List with pictograms for the layouts and a Reset button, and a dashboard section in Grid with the calendars folded into the filter button"><br>
 
@@ -37,7 +37,8 @@ nothing at all. With the toolbar off, the header is exactly what it always was.
 | [View switcher](#switching-between-layouts)      | `view_switcher` | Top row, in the middle                     | On                    |
 | [Reset](#resetting-the-card)                     | `reset`         | Top row, before refresh                    | Off                   |
 | [Refresh](#refreshing-the-events)                | `refresh`       | Top row, after reset                       | On                    |
-| [Search](#searching-the-card)                    | `search`        | Top row, last                              | On, with `navigation` |
+| [Search](#searching-the-card)                    | `search`        | Top row, after refresh                     | On, with `navigation` |
+| [Open full size](#opening-the-card-full-size)    | `overlay`       | Top row, last                              | Off                   |
 | [Date navigation](#paging-through-dates)         | `navigation`    | Month's row, at the end                    | On                    |
 
 Each control can be turned on or off inside the block. `show: false` hides the whole toolbar and
@@ -94,7 +95,8 @@ toolbar:
 
 - **The arrows** move by as many days as the card shows, a week here. Where Columns or Grid
   draw fewer days on a narrow card, they move by the days drawn, so no day is skipped. A layout
-  with its own `days_to_show` pages by its own count, and Month moves a whole month; see
+  with its own `days_to_show` pages by its own count, and Month moves a whole month, or a page of
+  [the coming weeks](/features/month-view#the-coming-weeks); see
   [Paging Through Months](/features/month-view#paging-through-months).
 - **The house** returns to the days the card opens with, the window
   [`start_date`](/features/start-date-offset) sets. Its tooltip says "Today", or names the day
@@ -317,7 +319,8 @@ while the editor is open, else as a menu.
 
 Each device remembers which calendars it hides, as it remembers its
 [layout](#switching-between-layouts). A change to the card's configuration shows every calendar
-again on every device, and the [reset button](#resetting-the-card) shows them all again on one.
+again on every device, except one that [starts hidden](#starting-a-calendar-hidden), and the
+[reset button](#resetting-the-card) does the same on one.
 
 ::: details More About the Filter
 
@@ -335,7 +338,8 @@ again on every device, and the [reset button](#resetting-the-card) shows them al
 - A calendar listed twice, such as one split by `event_type`, is listed once, in the color of its
   first entry.
 - A calendar can be left out of the filter altogether; see
-  [Leaving a Calendar Out of the Filter](#leaving-a-calendar-out-of-the-filter).
+  [Leaving a Calendar Out of the Filter](#leaving-a-calendar-out-of-the-filter). One can also
+  start hidden; see [Starting a Calendar Hidden](#starting-a-calendar-hidden).
 - A calendar its [visibility conditions](/features/core-settings#showing-a-calendar-under-conditions)
   hide has no chip or row while they hide it, and the filter cannot bring it back.
 - A long name is cut short on its chip with an ellipsis, and shows in full as the chip's tooltip.
@@ -391,6 +395,55 @@ YAML the first entry that sets it wins.
 
 :::
 
+## 💤 Starting a Calendar Hidden
+
+`hidden_by_default: true` starts one calendar hidden in the calendar filter, for a calendar you
+want on the card but rarely need to see, such as one whose events drive automations. Anyone can
+show it with its chip or its row in the menu, and the device remembers that, as it remembers any
+other choice in the filter.
+
+```yaml
+type: custom:calendar-card-pro
+title: Family
+entities:
+  - entity: calendar.anna
+    accent_color: '#e53935'
+  - entity: calendar.ben
+    accent_color: '#1e88e5'
+  - entity: calendar.sprinkler
+    hidden_by_default: true
+toolbar:
+  show: true
+  legend: chips
+```
+
+| Option              | Type    | Default | Description                                                                                                                                                                           |
+| ------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hidden_by_default` | boolean | `false` | Set on one calendar in `entities`. `true` starts that calendar hidden in the calendar filter, on every device that has not chosen otherwise; its chip or its row in the menu shows it |
+
+Here the sprinkler schedule's chip starts gray, and its events stay off the card until someone
+presses it.
+
+- **It is where the filter starts, not a lock.** **Show all** shows it too. Each device keeps
+  what was chosen until the card's configuration changes or someone presses the
+  [reset button](#resetting-the-card), and then the calendar starts hidden again.
+- **The filter has to list the calendar.** With `show_in_legend: false`, `legend: false` or no
+  toolbar, it does nothing, since nothing could show the calendar again.
+- **In the visual editor** it is the **Hidden by Default** switch on each calendar's page, under
+  **Name & Look**, after **Show in Calendar Filter** and offered while that is on.
+
+::: details More About Starting Hidden
+
+- The filter button carries its dot while the calendar is hidden, as for any hidden calendar. The
+  reset button appears only once a device shows it, or hides another.
+- A card with `hide_when_empty` stays while it starts a calendar hidden, so the filter that shows
+  the calendar stays in reach.
+- While the card is being edited, it shows like every other calendar.
+- It belongs to the calendar, not to one entry in `entities`: the visual editor writes it to every
+  entry for the calendar, and in YAML the first entry that sets it wins.
+
+:::
+
 ## ↩️ Resetting the Card
 
 The reset button undoes, in one press, every choice made on this device. It is for a card
@@ -417,7 +470,8 @@ One press brings back all of these at once:
   home button does.
 - **The configured `view`,** from a layout the [view switcher](#switching-between-layouts)
   picked. Where the card is too narrow for it, List stands in for it, as it always does.
-- **Every calendar,** from any the [calendar filter](#showing-hiding-calendars) hid.
+- **Every calendar,** from any the [calendar filter](#showing-hiding-calendars) hid, except one
+  that [starts hidden](#starting-a-calendar-hidden), which is hidden again.
 - **A compact card collapsed,** after a tap or hold with the
   [`expand` action](/features/actions#expandable-calendar-card) opened it.
 
@@ -445,8 +499,8 @@ English. Nothing else in the toolbar changes.
 - A layout picked on the switcher counts even where the card is too narrow for it and draws the
   same list the configured layout would: the switcher marks the pick, and a press moves the mark
   back to the configured layout.
-- Another card with the same configuration shows every calendar again at once, as it does after a
-  press on the filter, including one open in another tab of the same browser. Its layout stays
+- Another card with the same configuration shows its calendars as configured again at once, as
+  it does after a press on the filter, including one open in another tab of the same browser. Its layout stays
   until that card is reset, reloaded or edited.
 
 :::
@@ -484,15 +538,18 @@ toolbar:
 
 A press runs the button's `tap_action`, as a tap on the card runs the card's: any of
 [Home Assistant's actions](/features/actions#available-actions), or one of the card's own,
-`back`, `refresh`, `add-event`, `reset` or `expand`. `add-event` opens the
-[event popover](/features/actions#the-event-popover) right under the button. For `toggle` and
+`back`, `refresh`, `add-event`, `reset`, `overlay` or `expand`. `add-event` opens the
+[event popover](/features/actions#the-event-popover) right under the button, and `overlay`
+[opens the card full size](/features/actions#opening-the-card-full-size), where the button is
+left out. For `toggle` and
 `more-info`, `entity` names what the button acts on; without one it is the card's first
 calendar. A button with no action, or with `none`, is drawn and does nothing, and buttons answer
 a tap only, not a hold.
 
 Give each button a `name`. It is the button's tooltip and what screen readers announce. Without
 one, a button running `back`, `refresh`, `add-event` or `reset` takes Home Assistant's own word
-for it, as the toolbar's own buttons do; any other is named after its icon,
+for it, as the toolbar's own buttons do, and one running `overlay` is called Open full size, in
+the card's language; any other is named after its icon,
 "view dashboard outline", for screen readers alone. An entry with no `icon`, or with a field of
 the wrong kind, is left out.
 
@@ -522,8 +579,9 @@ in YAML.
 - The first control in the row, the calendar filter's button wherever it is drawn, stays at any
   width, so the narrowest top row is that button and the menu button, the folded switcher, and
   the controls at the row's end.
-- Reset, refresh and search never move into the menu. A card too narrow even for the narrowest
-  top row, under 314px with all three, puts them on a line of their own.
+- Reset, refresh, search and the full-size button never move into the menu. A card too narrow
+  even for the narrowest top row, under 314px with reset, refresh and search, puts them on a line
+  of their own.
 - The menu lists what it holds in the order the row draws it, each with its icon and its name in
   words, and a press runs it and closes the menu. The add button there opens the new event under
   the menu button.
@@ -543,7 +601,7 @@ where they are and what they say. It is on whenever the toolbar is, beside the
 
 <video class="clip" src="https://raw.githubusercontent.com/alexpfau/calendar-card-pro/main/.github/img/clip_search.mp4#t=0.001" width="740" height="794" loop muted playsinline controls preload="auto" aria-label="A tap on the magnifier opens the search field; zoo is typed, the matching events are listed by month, and a tap on the January result turns the card to that week and rings the event"></video><br>
 
-Type, and the matches are listed under the field by month. A pick turns the card to that day and rings the event.
+Type, and the matches are listed under the field by month. A pick turns the card to that day and rings the event. The ✕ in the field clears what you typed and keeps the cursor there, and Close beside the field, or Escape, closes the search.
 
 `search: false` takes the magnifier away, and so does `navigation: false`:
 
@@ -628,12 +686,57 @@ calendar answers, the search finds the events the card already holds.
 - Every word the panel shows is Home Assistant's own, in its language, whatever the card's
   `language` says. On a phone the panel is a
   sheet from the bottom of the screen, and while you type it stands on the on-screen keyboard,
-  the field and the results above the keys. Held sideways, it moves up out of the keyboard's way.
+  the field and the results above the keys. Where it hangs from the magnifier, it stays under it while the keyboard is up, its results scrolling in the room the keys leave; held sideways, with too little room for that, it moves up out of the keyboard's way.
 
 :::
 
 ::: tip Nothing Searches While You Edit
 In the card editor's preview, and on a dashboard in edit mode, the magnifier is drawn and does
+nothing.
+:::
+
+## 🖥️ Opening the Card Full Size
+
+`overlay: true` adds a button at the end of the top row that opens the card full size over the
+dashboard, as the [`overlay` action](/features/actions#opening-the-card-full-size) does from a tap
+or a hold. It is off until you turn it on.
+
+```yaml
+type: custom:calendar-card-pro
+title: Family
+view: list
+entities:
+  - calendar.anna
+  - calendar.ben
+toolbar:
+  show: true
+  overlay: true
+```
+
+- The full-size card opens in Grid on a week, where the card is, unless the card's `overlay`
+  option says otherwise; see [Opening the Card Full Size](/features/actions#opening-the-card-full-size).
+- Its toolbar draws date navigation and the view switcher whatever the card's toolbar says, and
+  takes every other control from the card's toolbar, so a control the card turns off is off
+  there too. Set one under `overlay → toolbar` to draw it full size alone:
+
+  ```yaml
+  toolbar:
+    show: true
+    overlay: true
+    search: false
+  overlay:
+    toolbar:
+      search: true
+  ```
+
+- In the full-size card, Close takes the button's place.
+- Its tooltip, and what screen readers announce, is "Open full size", in the card's language.
+- In the [visual editor](/features/editor) it is **Open Full Size** among the toolbar's controls,
+  and what it opens with, its toolbar's controls included, is on the overview's
+  [**Full-Size Settings**](/features/editor#full-size-settings) page.
+
+::: tip Nothing Opens While You Edit
+In the card editor's preview, and on a dashboard in edit mode, the button is drawn and does
 nothing.
 :::
 

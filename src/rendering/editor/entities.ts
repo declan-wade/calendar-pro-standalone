@@ -7,9 +7,12 @@ import {
   ENTITY_TRISTATE_DEFAULT,
   ENTITY_TRISTATE_STORED,
   ENTITY_TRISTATE_VALUES,
+  HIDDEN_BY_DEFAULT,
   INHERIT,
   LABEL_ICON_SOURCE,
+  LABEL_IMAGE_SIZE,
   LABEL_IMAGE_SOURCE,
+  LABEL_PARTS,
   LABEL_TYPE,
   SHOW_IN_LEGEND,
   VISIBILITY,
@@ -20,6 +23,7 @@ import {
 import { entityIdOf, isSet } from './synthetic';
 import { deepEqual } from './value';
 import * as Config from '../../config/config';
+import { COUNTDOWN_ONCE_PER_DAY } from '../../config/constants';
 import * as Types from '../../config/types';
 import * as ViewConfig from '../../config/view';
 import { configuredCalendarName } from '../../utils/calendar-names';
@@ -71,6 +75,13 @@ const CALENDAR_OPTIONS: Readonly<Record<string, CalendarOption>> = {
     shown: (configured) => configured !== false,
     answered: (value, shown) => (typeof value === 'boolean' ? value : shown),
     stored: (shown) => (shown === false ? false : undefined),
+  },
+  // The same, the other way round: off unless set.
+  [HIDDEN_BY_DEFAULT]: {
+    configured: Config.configuredHiddenByDefault,
+    shown: (configured) => configured === true,
+    answered: (value, shown) => (typeof value === 'boolean' ? value : shown),
+    stored: (shown) => (shown === true ? true : undefined),
   },
 };
 
@@ -353,6 +364,32 @@ export function showsLocation(
 }
 
 /**
+ * Whether one calendar entry's events show countdowns in a layout: its own `show_countdown`, or
+ * the card's for that layout while it follows the card, as the card reads it
+ * (`Presentation.countdownSettings`). `once_per_day` shows them.
+ *
+ * @param entry - Entry as stored
+ * @param config - Merged configuration
+ * @param view - Layout being edited, or none for the card's own value
+ * @returns True when the entry's events show countdowns
+ */
+export function countsDown(
+  entry: string | Types.EntityConfig,
+  config: Readonly<Types.Config>,
+  view: Types.EffectiveView | undefined,
+): boolean {
+  const own = asEntityConfig(entry).show_countdown;
+  if (typeof own === 'boolean') return own;
+  if (own === COUNTDOWN_ONCE_PER_DAY) return true;
+
+  const card =
+    view === undefined
+      ? config.show_countdown
+      : ViewConfig.resolveViewOption(config as Types.Config, 'show_countdown', view);
+  return Boolean(card);
+}
+
+/**
  * The shape one calendar's label holds.
  *
  * @param entry - Entry as stored
@@ -360,26 +397,53 @@ export function showsLocation(
  */
 export function labelTypeOf(entry: string | Types.EntityConfig): string {
   const config = asEntityConfig(entry);
+  // A list is several parts whatever they are, until `label_type: none` hides it.
+  if (Array.isArray(config.label) && config.label_type !== 'none') return LABEL_PARTS;
   return Helpers.resolveLabelType(config.label, config.label_type);
 }
 
 /**
- * The fields whose helper speaks of one of their values, by that value: the helper shows only
- * while the field holds it, so Label Type's note on image paths never sits under "Text or Emoji".
+ * Whether a value is one of Label Type's entries: a shape `label_type` stores, or several parts.
+ *
+ * @param value - The dropdown's value
+ * @returns `true` for an entry the dropdown offers
  */
-export const HELPER_FOR_VALUE: Readonly<Record<string, string>> = {
-  label_type: 'image',
-  label_icon_source: 'home_assistant',
-  label_image_source: 'person',
+function isLabelTypeChoice(value: unknown): value is string {
+  return Helpers.isLabelType(value) || value === LABEL_PARTS;
+}
+
+/**
+ * The fields whose helper speaks of one value of a calendar's setting, by that setting and value:
+ * the helper shows only while the setting holds it, so Label Type's note on image paths never
+ * sits under "Text or Emoji". Most speak of their own value; Label's speaks of Label Type's.
+ */
+export const HELPER_FOR_VALUE: Readonly<Record<string, readonly [field: string, value: string]>> = {
+  label_type: ['label_type', 'image'],
+  label_icon_source: ['label_icon_source', 'home_assistant'],
+  label_image_source: ['label_image_source', 'person'],
+  label: [LABEL_TYPE, LABEL_PARTS],
 };
+
+/**
+ * Whether a calendar's field shows its helper, as {@link HELPER_FOR_VALUE} decides.
+ *
+ * @param name - The field's option name
+ * @param data - The calendar's form data, as {@link toEntityFormData} builds it
+ * @returns `true` when the helper shows
+ */
+export function showsHelper(name: string, data: Readonly<Record<string, unknown>>): boolean {
+  const when = HELPER_FOR_VALUE[name];
+  return when === undefined || data[when[0]] === when[1];
+}
 
 /**
  * The label the card draws for one entry, with what Home Assistant holds substituted for the
  * value that stands in for it: its icon for the `home-assistant` sentinel, a person's picture
- * for a `person.…` id. A mirror of `utils/events.ts` › `resolveEntityLabel`, read from the entry
- * itself rather than from the first entry of its calendar; importing that module would put the
- * card's event pipeline into the editor. `tests/editor-calendar-labels.test.ts` holds the two
- * to the same answers.
+ * for a `person.…` id. A label of several parts gives the first part the card draws, which is
+ * what a row's one label slot has room for. A mirror of `utils/events.ts` ›
+ * `resolveLabelParts`, read from the entry itself rather than from the first entry of its
+ * calendar; importing that module would put the card's event pipeline into the editor.
+ * `tests/editor-calendar-labels.test.ts` holds the two to the same answers.
  *
  * @param entry - Entry as stored
  * @param hass - Home Assistant, which holds the icon and the picture
@@ -390,31 +454,38 @@ export function resolvedLabel(
   hass?: Types.Hass | null,
 ): { readonly value: string; readonly type: 'text' | 'icon' | 'image' } | undefined {
   const config = asEntityConfig(entry);
-  const label = config.label;
-  const followsIcon = isEntityIconSentinel(label);
-  const followsPerson = isPersonEntityId(label);
   const declared = config.label_type;
-  const value =
-    (!followsIcon && !followsPerson) ||
-    (Helpers.isLabelType(declared) && declared !== (followsIcon ? 'icon' : 'image'))
-      ? label
-      : followsPerson
-        ? personPicture(label, hass)
-        : entityIcon(config.entity, hass);
-  if (!value) return undefined;
-  const type = Helpers.resolveLabelType(value, declared);
-  return type === 'none' ? undefined : { value, type };
+  for (const label of Helpers.labelParts(config.label)) {
+    const followsIcon = isEntityIconSentinel(label);
+    const followsPerson = isPersonEntityId(label);
+    const value =
+      (!followsIcon && !followsPerson) ||
+      (Helpers.isLabelType(declared) && declared !== (followsIcon ? 'icon' : 'image'))
+        ? label
+        : followsPerson
+          ? personPicture(label, hass)
+          : entityIcon(config.entity, hass);
+    if (!value) continue;
+    const type = Helpers.resolveLabelType(value, declared);
+    return type === 'none' ? undefined : { value, type };
+  }
+  return undefined;
 }
 
 /**
  * Whether the shape has to be written down, or can be read back off the value.
+ *
+ * A list reads back as several parts whatever it holds, so any shape stored beside one has to
+ * be written: `none` above all, which is how a list kept under None stays hidden.
  *
  * @param type - Shape the dropdown names
  * @param label - Label value as it will be stored
  * @returns `true` when the shape must be stored alongside the value
  */
 function needsExplicitType(type: string, label: unknown): boolean {
-  return Helpers.isLabelType(type) && Helpers.getLabelType(label) !== type;
+  return (
+    Helpers.isLabelType(type) && (Array.isArray(label) || Helpers.getLabelType(label) !== type)
+  );
 }
 
 /**
@@ -508,9 +579,7 @@ export function fromEntityFormData(
 ): string | Types.EntityConfig {
   const entry: Record<string, unknown> = { entity: entityId };
 
-  const chosenType = Helpers.isLabelType(data[LABEL_TYPE])
-    ? data[LABEL_TYPE]
-    : labelTypeOf(previous);
+  const chosenType = isLabelTypeChoice(data[LABEL_TYPE]) ? data[LABEL_TYPE] : labelTypeOf(previous);
 
   const moved = chosenType !== labelTypeOf(previous);
 
@@ -553,12 +622,38 @@ export function fromEntityFormData(
 
     if (key === LABEL_ICON_SOURCE || key === LABEL_IMAGE_SOURCE) continue;
 
+    if (key === 'label' && chosenType === LABEL_PARTS) {
+      // Choosing it starts from the label as it stood, as its first part; a list stays as the
+      // lines hold it, an emptied line included, which is the line the user is about to fill.
+      entry.label =
+        moved || !Array.isArray(value)
+          ? Helpers.labelParts(value)
+          : value.filter((part): part is string => typeof part === 'string');
+      continue;
+    }
+
     if (key === 'label') {
       if (chosenType === 'none') continue;
 
       // Written below instead, as the sentinel. Carrying the form's value through would
       // store whatever icon the picker last held under a mode that does not use it.
       if (followsHomeAssistant) continue;
+
+      // Leaving several parts keeps the first part of the shape chosen, which is also the part
+      // the sources read their mode from (`labelIconSourceOf`, `labelImageSourceOf`).
+      if (Array.isArray(value)) {
+        const part = Helpers.labelParts(value).find(
+          (candidate) => Helpers.getLabelType(candidate) === chosenType,
+        );
+        if (
+          part === undefined ||
+          (chosenType === 'image' && isPersonEntityId(part) !== namesPerson)
+        ) {
+          continue;
+        }
+        entry.label = part;
+        continue;
+      }
 
       if (moved && !fitsShape(chosenType, value)) continue;
 
@@ -580,7 +675,18 @@ export function fromEntityFormData(
       if (chosenType === 'image' && isPersonEntityId(value) !== namesPerson) continue;
     }
 
-    if (key === 'label_icon_color' && moved && chosenType !== 'icon') continue;
+    if (
+      key === 'label_icon_color' &&
+      moved &&
+      chosenType !== 'icon' &&
+      chosenType !== LABEL_PARTS
+    ) {
+      continue;
+    }
+
+    if (key === LABEL_IMAGE_SIZE && moved && chosenType !== 'image' && chosenType !== LABEL_PARTS) {
+      continue;
+    }
 
     if (key === 'accent_color') {
       // Only the custom mode has a color to store. The other two are the sentinel and
@@ -670,8 +776,18 @@ export function fromEntityFormData(
     if (isSet(kept)) entry.label = kept;
   }
 
+  if (chosenType === LABEL_PARTS && entry.label === undefined) {
+    // Chosen with no label to start from: an empty list, which is what reads back as this entry
+    // and leaves the lines to add.
+    entry.label = [];
+  }
+
   if (needsExplicitType(chosenType, entry.label)) {
     entry.label_type = chosenType;
+  } else if (chosenType === LABEL_PARTS && !moved) {
+    // A shape a list was given in YAML applies to every part, and an edit to another field keeps it.
+    const held = asEntityConfig(previous).label_type;
+    if (held !== undefined) entry.label_type = held;
   }
 
   return Object.keys(entry).length === 1 ? entityId : (entry as unknown as Types.EntityConfig);
@@ -736,6 +852,27 @@ function accentColorFor(mode: string, value: unknown, inherited: unknown): strin
  */
 function nameOf(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+}
+
+/**
+ * An entry joining a calendar the list already holds, taking the options that calendar has once
+ * ({@link CALENDAR_OPTIONS}) from it: whatever it held for them is replaced by what the calendar
+ * says, so it says what every other block of the calendar says.
+ *
+ * @param entry - The entry, already naming the calendar
+ * @param entities - The list it joins, without it
+ * @returns The entry, as a bare id where it holds nothing else
+ */
+export function adoptCalendarOptions(
+  entry: string | Types.EntityConfig,
+  entities: ReadonlyArray<string | Types.EntityConfig>,
+): string | Types.EntityConfig {
+  const id = entityIdOf(entry);
+  let next = entry;
+  for (const [key, option] of Object.entries(CALENDAR_OPTIONS)) {
+    next = withOption(next, key, option.stored(option.shown(option.configured(entities, id))));
+  }
+  return next;
 }
 
 /**

@@ -31,9 +31,12 @@ card_height: 600px
   A bare number is read in pixels.
 - **Each layout fills the height its own way.** List scrolls within it, Columns leave room under
   their days, Grid fits its hours to it ([Height in Grid View](#height-in-grid-view)), and Month
-  shares it among its six weeks.
+  shares it among its weeks.
 - **Rows set in a Sections dashboard's Layout tab win over both**, and every layout fills them as
   it fills a `card_height`.
+- **A compact list card** can take a height of its own until it is expanded, with
+  `compact_card_height` and `compact_card_max_height`; see
+  [Compact & Expanded Heights](/features/list-view#compact-expanded-heights).
 - **In the visual editor** it is **Card Height** on a layout's Size & Spacing: **Fit content**,
   **Fixed height** with its **Height**, or **Maximum height** with its **Maximum Height**. On a
   layout's page it is set for that layout, and on Layout Defaults for every layout. On Month's
@@ -218,7 +221,7 @@ column:
 
 `event_gap` is the space between events, and `event_spacing` the space above and below the text inside each event. The gap falls only between two events, never above the first or below the last, so the space between days is still `day_spacing` alone and every separator stays where it was.
 
-In list view, a gap also changes how the days read. Once the events stand apart, the space between two of them is close to the `day_spacing` between two days, and the days run together. A one-pixel day rule, `day_separator_width: 1px` inside `list:`, keeps them apart; the [Family Agenda](/guide/one-calendar-many-purposes#one-voice-for-the-whole-card) story shows the two together.
+In list view, a gap also changes how the days read. Once the events stand apart, the space between two of them is close to the `day_spacing` between two days, and the days run together. A one-pixel day rule, `day_separator_width: 1px` inside `list:`, keeps them apart; the [Hallway Agenda](/guide/one-calendar-many-purposes#one-voice-for-the-whole-card) story shows the two together.
 
 ::: details Corners & Accent Bars
 
@@ -259,6 +262,8 @@ month_separator_color: '#03a9f4'
 - **`simple`**: weeks are counted from January 1st.
 
 The separators are horizontal lines between days, weeks and months, each with its own width and color. Where more than one could appear at once, such as on a day that starts both a week and a month, only the most significant is drawn: a month line over a week line, and a week line over a day line.
+
+Left unset, `day_separator_width` draws no day line, except where the card draws [lanes](/features/lanes#lines-between-lanes): there days are parted by a quiet rule, which `day_separator_width: 0px` removes.
 
 `week_number_font_size` takes any CSS font size, as the [date column's font sizes](#date-column-customization) do, and the pill is sized from it; a value that is not a font size falls back to `12px`.
 
@@ -369,8 +374,8 @@ column:
 
 In column view the three separators become **vertical rules in the gaps between day columns**,
 each running the full height of the grid, from the top of the day headers to the bottom of the
-busiest column. The precedence is unchanged, month over week over day, and every width still
-defaults to `0px`, so a card that shows no lines in the list layout shows none as columns either.
+busiest column. The precedence is unchanged, month over week over day, and no width draws a
+line by default, so a card that shows no lines in the list layout shows none as columns either.
 
 Two things differ from the list layout:
 
@@ -381,6 +386,9 @@ Two things differ from the list layout:
   on suppresses the day line at a week boundary; in column view the day rule stays. Day rules
   then stop level with the top of the weekday names, while week and month rules run on up
   through the week-number badge. With week numbers off, all three are the same length again.
+
+With [lanes](/features/lanes#lines-between-lanes) on, all three run down the lanes only, under the
+band that holds the day headers and the week numbers.
 
 ::: tip Heavier Rules Between Columns
 A hairline reads well between stacked rows but can disappear against a full-height column.
@@ -424,6 +432,9 @@ By default, all dates use the base styling, but you can apply special styling to
 - **Today's date** using the `today_*` options
 
 When the special styling options are not specified, they will inherit from the base styling. If today falls on a weekend, today styling takes precedence over weekend styling. The one exception is today's day number on the default [date tile](#the-date-tile): it takes a deeper shade of the tile's color rather than `day_color`, unless you set `today_day_color` or, on a weekend, `weekend_day_color`.
+
+Left unset, `weekday_color`, `day_color` and `month_color` can come from your theme instead; see
+[Date Colors From Your Theme](/features/theming#date-colors-from-your-theme).
 
 `weekday_font_size`, `day_font_size` and `month_font_size` take any CSS font size: a length
 such as `26px` or `2em`, a percentage such as `180%`, a keyword such as `x-large`, `larger` or

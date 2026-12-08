@@ -4,6 +4,7 @@
 
 import { isEntityColorSentinel } from '../../../utils/entity-colors';
 import { isEntityIconSentinel } from '../../../utils/entity-icons';
+import { type LabelType, getLabelType, labelParts } from '../../../utils/helpers';
 import { isPersonEntityId } from '../../../utils/person-pictures';
 import type { HaFormSchema, SelectorSchema } from '../ha-form';
 import type { SchemaCtx } from '../panels';
@@ -15,6 +16,10 @@ export const ENTITY_TRISTATE_VALUES: Readonly<Record<string, ReadonlyArray<strin
   show_time: [INHERIT, 'show', 'hide'],
   show_location: [INHERIT, 'show', 'hide'],
   show_description: [INHERIT, 'show', 'hide'],
+  show_countdown: [INHERIT, 'show', 'once_per_day', 'hide'],
+  show_countdown_allday: [INHERIT, 'show', 'hide'],
+  countdown_exact_days: [INHERIT, 'days', 'natural'],
+  show_time_left: [INHERIT, 'show', 'hide'],
   // No `show`: the option can only take weather away, since whether events get any at all is
   // `weather.position`'s to say. An entry for it would offer a choice that changes nothing.
   show_weather: [INHERIT, 'hide'],
@@ -48,6 +53,15 @@ export const ENTITY_TRISTATE_STORED: Readonly<
   show_time: { [INHERIT]: undefined, show: true, hide: false },
   show_location: { [INHERIT]: undefined, show: true, hide: false },
   show_description: { [INHERIT]: undefined, show: true, hide: false },
+  show_countdown: {
+    [INHERIT]: undefined,
+    show: true,
+    once_per_day: 'once_per_day',
+    hide: false,
+  },
+  show_countdown_allday: { [INHERIT]: undefined, show: true, hide: false },
+  countdown_exact_days: { [INHERIT]: undefined, days: true, natural: false },
+  show_time_left: { [INHERIT]: undefined, show: true, hide: false },
   show_weather: { [INHERIT]: undefined, hide: false },
   split_multiday_events: { [INHERIT]: undefined, split: true, whole: false },
   multiday_banners: { [INHERIT]: undefined, banner: true, blocks: false },
@@ -113,11 +127,30 @@ export const LABEL_ICON_SOURCE = 'label_icon_source';
 
 export const LABEL_IMAGE_SOURCE = 'label_image_source';
 
+/**
+ * The Label Type entry for a label written as a list, one line per part. Never stored: a list in
+ * `label` is what it reads back from, as the sources read back from the value's shape.
+ */
+export const LABEL_PARTS = 'parts';
+
+/** The height of a picture label, offered where the label can hold a picture. */
+export const LABEL_IMAGE_SIZE = 'label_image_size';
+
 /** The switch that lists a calendar in the calendar filter, or leaves it out. */
 export const SHOW_IN_LEGEND = 'show_in_legend';
 
+/** Whether the calendar filter starts with this calendar hidden. */
+export const HIDDEN_BY_DEFAULT = 'hidden_by_default';
+
 /** A calendar's visibility conditions, in Home Assistant's own shapes. */
 export const VISIBILITY = 'visibility';
+
+/** What a calendar's countdown does, offered while the calendar shows countdowns. */
+export const COUNTDOWN_REFINEMENTS: ReadonlySet<string> = new Set([
+  'countdown_max_days',
+  'show_countdown_allday',
+  'countdown_exact_days',
+]);
 
 /**
  * Where an icon label's value comes from.
@@ -135,7 +168,21 @@ const LABEL_ICON_SOURCES: ReadonlyArray<string> = ['home_assistant', 'custom'];
  * @returns Which icon-source control that calendar renders
  */
 export function labelIconSourceOf(label: unknown): string {
-  return isEntityIconSentinel(label) ? 'home_assistant' : 'custom';
+  return isEntityIconSentinel(firstPart(label, 'icon')) ? 'home_assistant' : 'custom';
+}
+
+/**
+ * The value a source is read from: the label itself, or for a list its first part of the given
+ * shape, which is the part choosing that shape keeps.
+ *
+ * @param label - The calendar's stored `label`
+ * @param shape - The shape whose source is asked for
+ * @returns The value to read the source from
+ */
+function firstPart(label: unknown, shape: LabelType): unknown {
+  return Array.isArray(label)
+    ? labelParts(label).find((part) => getLabelType(part) === shape)
+    : label;
 }
 
 /**
@@ -163,7 +210,7 @@ const LABEL_IMAGE_SOURCES: ReadonlyArray<string> = ['custom', 'person'];
  * @returns Which image-source control that calendar renders
  */
 export function labelImageSourceOf(label: unknown): string {
-  return isPersonEntityId(label) ? 'person' : 'custom';
+  return isPersonEntityId(firstPart(label, 'image')) ? 'person' : 'custom';
 }
 
 /**
@@ -183,11 +230,12 @@ export function accentColorModeOf(accentColor: unknown): string {
   return isEntityColorSentinel(accentColor) ? 'home_assistant' : 'custom';
 }
 
-const LABEL_TYPES: ReadonlyArray<'none' | 'text' | 'icon' | 'image'> = [
+const LABEL_TYPES: ReadonlyArray<LabelType | typeof LABEL_PARTS> = [
   'none',
   'text',
   'icon',
   'image',
+  LABEL_PARTS,
 ];
 
 /**
@@ -284,6 +332,16 @@ function labelFields(
     ];
   }
 
+  // A line per part, each read by its own shape as a single value is, so any of them can be an
+  // icon to tint or a picture to size.
+  if (type === LABEL_PARTS) {
+    return [
+      { name: 'label', selector: { text: { multiple: true } } } as SelectorSchema,
+      color('label_icon_color'),
+      text(LABEL_IMAGE_SIZE),
+    ];
+  }
+
   if (type === 'image') {
     return [
       // Precedes its control for the icon source's reason, one shape up: it says what the
@@ -301,6 +359,7 @@ function labelFields(
             selector: { entity: { filter: { domain: 'person' } } },
           } as SelectorSchema)
         : text('label'),
+      text(LABEL_IMAGE_SIZE),
     ];
   }
 
@@ -343,11 +402,18 @@ export function buildEntitySchema(ctx: SchemaCtx): HaFormSchema[] {
     // are about the calendar filter's entry for it: what it says, and whether there is one.
     // Everything after them says how this calendar's events look.
     bool(SHOW_IN_LEGEND),
+    // Right after it: the other half of how the filter treats this calendar, whether it starts
+    // hidden there.
+    bool(HIDDEN_BY_DEFAULT),
+    // Where this entry's events go while a layout draws lanes, before how they look: an entry's
+    // own, unlike the two above, so two entries of one calendar can take a lane each.
+    text('lane'),
     labelType(ctx.language),
     labelIconSource(ctx.language),
     labelImageSource(ctx.language),
     text('label'),
     color('label_icon_color'),
+    text(LABEL_IMAGE_SIZE),
     color('color'),
     // Last in the section that says how this calendar's events look: after which label and
     // which colors, how large. No ceiling, as YAML has none, and a box rather than a slider,
@@ -432,6 +498,13 @@ export function buildEntitySchema(ctx: SchemaCtx): HaFormSchema[] {
     choice(ctx.language, 'show_location'),
     { name: 'location_icon', selector: { icon: {} } },
     choice(ctx.language, 'show_description'),
+    // The countdown, then what it does, in the card's order, then time left, which takes its
+    // place while an event runs: the order the card's own parts and Countdown & Progress keep.
+    choice(ctx.language, 'show_countdown'),
+    { name: 'countdown_max_days', selector: { number: { min: 0, mode: 'box' } } },
+    choice(ctx.language, 'show_countdown_allday'),
+    choice(ctx.language, 'countdown_exact_days'),
+    choice(ctx.language, 'show_time_left'),
     // Last: times, locations and descriptions are the event's own, while the weather is the
     // card's forecast laid beside it, and the one field here that comes and goes with the
     // card's weather settings, so it moves none of the three above when it appears.
@@ -486,6 +559,9 @@ function labelIconSource(language: string): SelectorSchema {
  * @param imageSource - Where this calendar's image label comes from
  * @param hasLegend - Whether the card's toolbar shows a calendar filter at all
  * @param showsEventWeather - Whether the card draws weather beside its events at all
+ * @param drawsLanes - Whether the layout draws lanes, which this entry's lane is drawn in
+ * @param listedInFilter - Whether this calendar's filter setting lists it
+ * @param countsDown - Whether this calendar's events show countdowns
  * @returns The schema this calendar renders
  */
 export function entitySchemaFor(
@@ -497,8 +573,17 @@ export function entitySchemaFor(
   imageSource: string = 'custom',
   hasLegend: boolean = true,
   showsEventWeather: boolean = true,
+  drawsLanes: boolean = false,
+  listedInFilter: boolean = true,
+  countsDown: boolean = true,
 ): HaFormSchema[] {
-  const replaced = new Set([LABEL_ICON_SOURCE, LABEL_IMAGE_SOURCE, 'label', 'label_icon_color']);
+  const replaced = new Set([
+    LABEL_ICON_SOURCE,
+    LABEL_IMAGE_SOURCE,
+    'label',
+    'label_icon_color',
+    LABEL_IMAGE_SIZE,
+  ]);
 
   // Taken from the declared schema rather than rebuilt, because this function is handed no
   // language and rebuilding one here would render the only unlocalized control on the panel.
@@ -524,10 +609,21 @@ export function entitySchemaFor(
     // since it leaves the calendar out of both.
     if (node.name === SHOW_IN_LEGEND) return hasLegend ? [node] : [];
 
+    // Nor does starting hidden there, and not for a calendar the filter leaves out either: nothing
+    // could show its events again.
+    if (node.name === HIDDEN_BY_DEFAULT) return hasLegend && listedInFilter ? [node] : [];
+
     // Nor does the weather switch, on a card that draws no weather beside events: there is
     // none for this calendar to leave out. A stored `false` stays in the YAML meanwhile, as
     // the form data still carries it.
     if (node.name === 'show_weather') return showsEventWeather ? [node] : [];
+
+    // Nor does the lane, on a layout that draws none: there is no lane to put the events in.
+    if (node.name === 'lane') return drawsLanes ? [node] : [];
+
+    // Nor does what a countdown does, while this calendar shows none: its own, or the card's for
+    // the layout being edited while it follows the card, as the location icon reads it.
+    if (COUNTDOWN_REFINEMENTS.has(node.name)) return countsDown ? [node] : [];
 
     if (!replaced.has(node.name)) return [node];
     if (inserted) return [];

@@ -141,6 +141,20 @@ columns needs; see [Narrow Cards](/features/editor#narrow-cards).
 
 **→ [Column-Only Options in the configuration reference](/reference/configuration#column-only-options)** — full option table.
 
+## 🏊 A Row per Calendar
+
+`lanes: true` gives each calendar a row across the days, named at its start, so a calendar's
+events stay in one row whatever the others hold:
+
+```yaml
+view: column
+lanes: true
+```
+
+The row's names take a narrow track before the first day, so a narrow card shows one column fewer
+a little sooner. See [Calendar Lanes](/features/lanes) for grouping calendars into one person's
+row, and for turning lanes on in some layouts only.
+
 ## 🎛️ Overriding Options in Column View
 
 A column is far narrower than a full-width row, so a value tuned for the list layout is often wrong in a column. The `column:` block holds the values that apply only when the card renders as columns. Anything the block does not mention keeps its top-level value, with two exceptions covered in [Options That Start From a Different Default](#options-that-start-from-a-different-default).
@@ -203,9 +217,9 @@ Which events and forecasts the card loads:
 
 `entities` · `start_date` · `first_day_of_week` · `weather_entity` · `refresh_interval` · `refresh_on_navigate`
 
-Its actions and its toolbar:
+Its actions, its toolbar and how it opens full size:
 
-`tap_action` · `hold_action` · `day_tap_action` · `event_tap_action` · `event_hold_action` · `open_links` · `allow_event_edit` · `allow_event_delete` · `toolbar`
+`tap_action` · `hold_action` · `day_tap_action` · `event_tap_action` · `event_hold_action` · `open_links` · `allow_event_edit` · `allow_event_delete` · `toolbar` · `overlay`
 
 Its title, its colors and how it writes dates and times:
 
@@ -225,8 +239,8 @@ blocks: List, Columns and Grid draw it, Month draws none, and every block's `wea
 
 Three options sound as though they belong in the first list, and do not:
 
-- **`days_to_show`** also decides what is loaded, yet each layout but Month, which always shows
-  six weeks, may set its own: the card loads the longest count among the layouts it can show,
+- **`days_to_show`** also decides what is loaded, yet each layout but Month, which counts in
+  weeks, may set its own: the card loads the longest count among the layouts it can show,
   with Month's weeks where it can show Month, and each draws its own days out of that load. See
   [Showing a Different Number of Days in Each Layout](/features/layouts#showing-a-different-number-of-days-in-each-layout).
 - **`show_past_events`** and **`filter_duplicates`** filter events the card has already loaded,
@@ -261,8 +275,9 @@ uses neither the position nor the size: it sits on the day number itself, and ev
 column's date keeps the tile's height so the headers stay level.
 
 **`compact_events_to_show`, `compact_days_to_show` and `compact_events_complete_days`**
-belong to compact mode, which caps the whole card rather than each column. Column density is
-controlled by [`min_days_to_show` and `min_days_fallback`](#showing-fewer-columns-on-narrow-cards)
+belong to compact mode, which caps the whole card rather than each column, and so do
+**`compact_card_height` and `compact_card_max_height`**, the compact card's own height. Column
+density is controlled by [`min_days_to_show` and `min_days_fallback`](#showing-fewer-columns-on-narrow-cards)
 instead.
 
 **`event_order`** turns a list upside down for a calendar used as a log. Columns keep time
@@ -280,9 +295,15 @@ rule is a vertical line in the gap between two days, with no room for words.
 bar in month view. A column has no such band: each day of the event is a row in its column, as
 `split_multiday_events` decides. It does nothing in list view either.
 
+**`min_lane_width`** is how narrow a list's lane or a grid's slice may be, and
+**`lanes_fallback`** what a list does once its lanes no longer fit. Column view draws each lane as
+a row across its days, as tall as its events, so no width decides it; see
+[A Row per Lane in Column View](/features/lanes#a-row-per-lane-in-column-view).
+
 ::: tip Hidden When Editing Column View
 Columns' pages leave these controls out. Stored values are preserved and still apply where they
-are read: in List, which the card falls back to, and the banner option in Grid and Month. To
+are read: in List, which the card falls back to, the banner option in Grid and Month, and
+`min_lane_width` in Grid. To
 change them, open that layout under **Layouts**; the card keeps opening in its own layout.
 A calendar's own compact limit and banner option are on its page under **Calendars**, which
 holds the options of every layout the card can show and says which layouts each applies to.
@@ -293,7 +314,7 @@ See [Options for the Selected View](/features/editor#options-for-the-selected-vi
 
 ## 📊 Progress Bar & Countdown
 
-A [countdown](/features/event-content#countdown-display) and a [progress bar](/features/event-content#progress-bar-display) never appear on the same event — a countdown means the event has not started or, [counting up](/features/event-content#counting-up-from-past-events), has ended, a bar means it is running now — so column view places each one differently.
+A [countdown](/features/event-content#countdown-display) and a [progress bar](/features/event-content#progress-bar-display) never appear on the same event — a countdown means the event has not started or, [counting up](/features/event-content#counting-up-from-past-events), has ended, a bar means it is running now — so column view places each one differently. [Time left](/features/event-content#time-left-on-a-running-event), which a running event can show beside its bar, goes where the countdown goes.
 
 <img src="https://raw.githubusercontent.com/alexpfau/calendar-card-pro/main/.github/img/example_column_complete.png" alt="A column card showing countdowns, a progress bar and weather"><br>
 

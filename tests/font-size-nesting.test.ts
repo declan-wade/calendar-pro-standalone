@@ -40,11 +40,13 @@ import { FROZEN_NOW, WEATHER, buildConfig } from './fixtures';
 import * as Config from '../src/config/config';
 import type * as Types from '../src/config/types';
 import * as ViewConfig from '../src/config/view';
+import * as LaneRender from '../src/rendering/lanes';
 import * as MonthRender from '../src/rendering/month';
 import * as Render from '../src/rendering/render';
 import { cardStyles, generateCustomPropertiesObject } from '../src/rendering/styles';
 import * as Toolbar from '../src/rendering/toolbar';
 import * as EventUtils from '../src/utils/events';
+import * as Lanes from '../src/utils/lanes';
 import * as MonthDay from '../src/utils/month-day';
 import * as Paging from '../src/utils/paging';
 
@@ -613,6 +615,12 @@ const BASE: Record<string, unknown> = {
 const VIEWS = ['list', 'column', 'grid', 'month'] as const;
 
 /** Options that change what is drawn, each on top of the base. */
+/**
+ * Marks a variant whose toolbar holds the overlay's Close alone, which only the card in the
+ * overlay draws: no option of the card asks for it, so the corpus asks by this key.
+ */
+const CLOSE_ALONE = '__close_alone';
+
 const VARIANTS: Array<[string, Record<string, unknown>]> = [
   ['base', {}],
   // Today's date on the tile and drawn larger, a past day's smaller: the header's struts, which
@@ -652,10 +660,30 @@ const VARIANTS: Array<[string, Record<string, unknown>]> = [
   // Each event's length after its time, and after the title of a grid banner, which then takes
   // the event size itself, as a timed banner does, so its length and title inherit it.
   ['durations', { show_duration: true }],
+  // Lane headers: a row over List's lanes and a track at the start of Columns' rows, in the
+  // weekday size, with the calendars labeled so a header draws a picture, an icon, an emoji and a
+  // text label beside its name, and one not, which draws its initial. Grid draws no headers, and
+  // Month no lanes, so their passes repeat the base.
+  [
+    'lanes',
+    {
+      lanes: true,
+      entities: [
+        { entity: 'calendar.icon', label: 'mdi:star' },
+        { entity: 'calendar.image', label: '/local/picture.png' },
+        { entity: 'calendar.emoji', label: '🎉' },
+        { entity: 'calendar.text', label: 'Work' },
+        { entity: 'calendar.plain' },
+      ],
+    },
+  ],
   // The header toolbar: the title shrinks to a label over the month, which takes the title's
   // option, so both are drawn here beside the controls they must not be nested in. Without
   // the date navigation the month is plain text.
   ['header toolbar', { toolbar: { show: true, navigation: false, legend: false } }],
+  // The overlay's card with its toolbar off: Close alone ends the heading row, and the title,
+  // with no month under it, is the headline again.
+  ['overlay close alone', { [CLOSE_ALONE]: true }],
   // The month's name on its rule, on the plain rule (July begins mid-week) and in the week row
   // (June 1 begins an ISO week too). List view only; the other views repeat the base.
   [
@@ -780,16 +808,40 @@ function renderCard(view: (typeof VIEWS)[number], config: Types.Config): HTMLEle
       ? { ...config, start_date: Paging.pageKey(rowsStart), days_to_show: ViewConfig.MONTH_DAYS }
       : config;
   const effective = ViewConfig.resolveEffectiveConfig(drawn, view);
-  const toolbar = config.toolbar?.show ? headerToolbar(view, config) : undefined;
+  const toolbar = (config as unknown as Record<string, unknown>)[CLOSE_ALONE]
+    ? { close: { label: 'Close', onActivate: () => undefined } }
+    : config.toolbar?.show
+      ? headerToolbar(view, config)
+      : undefined;
   const days = EventUtils.groupEventsByDay(EVENTS, drawn, false, 'en', view);
+  const heads = LaneRender.laneHeads(Lanes.laneUniverse(effective, view), effective, null);
   const content =
     view === 'grid'
       ? Render.renderGridGroupedEvents(days, effective, 'en', WEATHER, null, FROZEN_NOW)
       : view === 'column'
-        ? Render.renderColumnGroupedEvents(days, effective, 'en', WEATHER, null)
+        ? Render.renderColumnGroupedEvents(
+            days,
+            effective,
+            'en',
+            WEATHER,
+            null,
+            false,
+            undefined,
+            heads,
+          )
         : view === 'month'
           ? monthForms(days, rowsStart, effective)
-          : Render.renderGroupedEvents(days, effective, 'en', WEATHER, null);
+          : Render.renderGroupedEvents(
+              days,
+              effective,
+              'en',
+              WEATHER,
+              null,
+              false,
+              undefined,
+              undefined,
+              heads.length > 0 ? { heads, scrolls: false } : undefined,
+            );
   const container = document.createElement('div');
   litRender(
     Render.renderMainCardStructure(
@@ -814,7 +866,8 @@ function renderCard(view: (typeof VIEWS)[number], config: Types.Config): HTMLEle
  * A month in both its forms: wide, then narrow with the list of a day that has events under
  * it, keeping room for fewer than that day holds so it ends in "+N more" beside its hidden probe,
  * then the list of a day with none, so the narrow form's and the day list's sizes are reached in
- * every pass a month draws.
+ * every pass a month draws; and last the busiest day's list as the overlay draws it, scrolling,
+ * with its pill counting the events below.
  */
 function monthForms(days: Types.EventsByDay[], rowsStart: Date, effective: Types.Config) {
   const dayLists = MonthDay.monthDayLists(
@@ -838,7 +891,20 @@ function monthForms(days: Types.EventsByDay[], rowsStart: Date, effective: Types
       shown: 1,
     },
   })}
-  ${MonthRender.renderMonthDayList(Paging.addDays(rowsStart, 41), [], effective, 'en', null)}`;
+  ${MonthRender.renderMonthDayList(Paging.addDays(rowsStart, 41), [], effective, 'en', null)}
+  ${MonthRender.renderMonthDayList(
+    Paging.addDays(rowsStart, busiest),
+    dayLists[busiest],
+    effective,
+    'en',
+    null,
+    false,
+    WEATHER,
+    undefined,
+    undefined,
+    undefined,
+    { below: 1, scrolled: () => undefined, page: () => undefined },
+  )}`;
 }
 
 /**
@@ -1169,6 +1235,13 @@ describe('every piece of text is sized by its own option', () => {
     expect(sizedText(analyzeAll().runs)).toEqual({
       'allday-badge in time-actual': ['time_font_size'],
       'allday-title-pill in event-title': ['event_font_size'],
+      // A calendar's label inside an all-day title pill, in the pill's size, which is the title's.
+      'calendar-label in pill-labels': ['event_font_size'],
+      // A lane's header over List's lanes and at the start of Columns' rows: its label, its
+      // initial where it has none, and its name, all in the weekday names' size.
+      'calendar-label in lane-label': ['weekday_font_size'],
+      'lane-initial in lane-label': ['weekday_font_size'],
+      'lane-name in lane-header': ['weekday_font_size'],
       'calendar-label in summary': ['event_font_size'],
       // A row of the menu the configuration's own buttons fold into, its name in words: a
       // control, at Home Assistant's control size, which the menu sets for itself as the filter's
@@ -1178,9 +1251,9 @@ describe('every piece of text is sized by its own option', () => {
       'layout-menu-label in layout-menu-row': ['--ha-font-size-m'],
       // The title is the card's headline without the toolbar. With it, the title is drawn in the
       // heading row as a label over the month, at Home Assistant's control size, and the month
-      // takes the title's option.
+      // takes the title's option; with the overlay's Close alone and no month, the headline again.
       'card-header in header-container': ['title_font_size'],
-      'card-header in toolbar-identity': ['--ha-font-size-m'],
+      'card-header in toolbar-identity': ['--ha-font-size-m', 'title_font_size'],
       'day in column-date-content': ['day_font_size'],
       'day in date-column': ['day_font_size'],
       // A month cell's date takes the day's size, as a list's date does, and so does the strut
@@ -1223,6 +1296,8 @@ describe('every piece of text is sized by its own option', () => {
       'month-day-list-empty in month-day-list-rows': ['event_font_size'],
       'month-day-list-more in month-day-list-probe': ['time_font_size'],
       'month-day-list-more in month-day-list-rows': ['time_font_size'],
+      // The words of the pill over a scrolling list's foot, in "+N more"'s size, as they are its.
+      'span in month-day-list-below': ['time_font_size'],
       // A month line's title and its time, each in its own option, side by side as a list row's:
       // the month's cell sizes, which the wide month writes on itself.
       'month-line-time in event': ['month.cell_time_font_size'],
@@ -1275,6 +1350,7 @@ describe('every piece of text is sized by its own option', () => {
       'toolbar-range-text in toolbar-month': ['title_font_size'],
       'weather-temp-high in weather': ['weather.date.font_size'],
       'week-number in column-week-number': ['week_number_font_size'],
+      'week-number in lane-week-number': ['week_number_font_size'],
       'week-number in week-number-cell': ['week_number_font_size'],
       'weekday in column-date-content': ['weekday_font_size'],
       'weekday in date-column': ['weekday_font_size'],

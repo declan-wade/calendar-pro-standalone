@@ -42,6 +42,12 @@ export const DEFAULT_CONFIG: Types.Config = {
   duplicate_accent_color: undefined,
   split_multiday_events: false,
   multiday_banners: true,
+  lanes: false,
+  // List's: a lane's column holds a full row of text, and at 112px a time range such as
+  // "12:00 - 13:30" keeps to one line beside its clock, where at 96px nearly every one broke in
+  // two on a phone. Grid has a default of its own, 40px (`TIME_GRID_DEFAULT_OVERRIDES`).
+  min_lane_width: 112,
+  lanes_fallback: 'scroll',
   event_type: 'all',
   language: undefined,
 
@@ -68,6 +74,9 @@ export const DEFAULT_CONFIG: Types.Config = {
   // The whole card's, title and toolbar included; `auto` is each layout's own height.
   card_height: 'auto',
   card_max_height: 'none',
+  // A List card's while it is compact; unset, each takes the card's own above.
+  compact_card_height: undefined,
+  compact_card_max_height: undefined,
 
   first_day_of_week: 'system',
   show_week_numbers: null,
@@ -78,7 +87,8 @@ export const DEFAULT_CONFIG: Types.Config = {
   // cannot live in a default string. See `.week-number` in styles.ts.
   week_number_color: undefined, // Inherit from the tile's ink, or a shade of a set background
   week_number_background_color: undefined, // Inherit from the tile's wash
-  day_separator_width: '0px',
+  // Unset, a layout drawing lanes draws a quiet rule between days (`ViewConfig.daySeparatorRule`).
+  day_separator_width: undefined,
   day_separator_color: 'var(--secondary-text-color)',
   week_separator_width: '0px',
   week_separator_color: undefined, // Inherit from week_number_background_color
@@ -87,6 +97,9 @@ export const DEFAULT_CONFIG: Types.Config = {
   month_separator_label: false,
   month_separator_label_color: undefined, // Inherit from month_separator_color
   month_separator_label_font_size: '12px',
+  // The card's rule between parts of one whole, as Month's cells and Grid's hour lines.
+  lane_separator_width: '1px',
+  lane_separator_color: 'color-mix(in srgb, var(--divider-color) 75%, transparent)',
 
   today_indicator: 'tile',
   today_indicator_position: '15% 50%',
@@ -121,6 +134,7 @@ export const DEFAULT_CONFIG: Types.Config = {
   countdown_exact_days: false,
   // No limit: every upcoming event counts down, as before the option existed.
   countdown_max_days: undefined,
+  show_time_left: false,
   show_progress_bar: false,
   show_now_indicator: true,
   // The card's color for "now": a running event's time in list and column view, and the
@@ -196,6 +210,7 @@ export const DEFAULT_CONFIG: Types.Config = {
       show_uv_index: false,
       uv_index_threshold: 0,
       daily_forecast_fallback: true,
+      own_line: false,
       max_lines: 0,
       icon_size: '14px',
       font_size: '12px',
@@ -214,12 +229,13 @@ export const DEFAULT_CONFIG: Types.Config = {
   allow_event_delete: true,
 
   // The toolbar ships hidden; shown, it draws what anyone looking at a calendar needs: every
-  // control on except `reset`, which is for a screen several people share. Elsewhere a layout
-  // picked on the switcher is a preference, which a lit reset button would keep presenting as
-  // something to undo. v5 is the first release with a toolbar, so these are its first defaults.
+  // control on except `reset`, which is for a screen several people share, and `overlay`. Elsewhere
+  // a layout picked on the switcher is a preference, which a lit reset button would keep presenting
+  // as something to undo. v5 is the first release with a toolbar, so these are its first defaults.
   // `search`, the first control added after it, is on as well, by the maintainer's choice: it
   // comes with date navigation, which it needs to open a match's day, so a toolbar that pages
-  // gains a magnifier on update, and `search: false` takes it off again.
+  // gains a magnifier on update, and `search: false` takes it off again. `overlay`, added in v6.1,
+  // ships off, so no toolbar gains its button on update.
   toolbar: {
     show: false,
     navigation: true,
@@ -229,10 +245,13 @@ export const DEFAULT_CONFIG: Types.Config = {
     reset: false,
     refresh: true,
     search: true,
+    overlay: false,
     legend: 'menu',
     size: 'normal',
     buttons: [],
   },
+
+  overlay: undefined,
 
   refresh_interval: Constants.CACHE.DEFAULT_DATA_REFRESH_MINUTES,
   refresh_on_navigate: true,
@@ -422,13 +441,18 @@ export const DEPRECATED_ENTITY_CONFIG_MAP: Readonly<Record<string, string>> = {
 };
 
 /**
- * Options a configuration states whole: an event's tap and hold actions. The user's object
- * replaces the default instead of merging into it, so one that names no `action`, `{}` among them,
- * is nothing on an event (`eventActionKind`), as the editor reads it, rather than taking the
- * default's `details`. The card's own three actions still merge: `_cardActionRuns` reads an
- * object without `action` as one that runs.
+ * Options a configuration states whole: an event's tap and hold actions, and a day's tap. The
+ * user's object replaces the default instead of merging into it, so one that names no `action`,
+ * `{}` among them, is nothing on an event (`eventActionKind`), as the editor reads it, rather
+ * than taking the default's `details`. A day's tap takes Home Assistant's actions too, whose
+ * `data` an `overlay:` block must replace rather than add to. The card's own two actions still
+ * merge: `_cardActionRuns` reads an object without `action` as one that runs.
  */
-const WHOLE_OPTIONS: ReadonlySet<string> = new Set(['event_tap_action', 'event_hold_action']);
+const WHOLE_OPTIONS: ReadonlySet<string> = new Set([
+  'event_tap_action',
+  'event_hold_action',
+  'day_tap_action',
+]);
 
 /**
  * Merges a user configuration over the defaults, filling nested blocks key by key.
@@ -492,6 +516,8 @@ export interface ResolvedToolbar {
   reset: boolean;
   refresh: boolean;
   search: boolean;
+  /** Whether the button opening the card full size is drawn (`toolbar.overlay`). */
+  overlay: boolean;
   /** How the calendar filter is offered, or false for none. */
   legend: false | Types.ToolbarLegendMode;
   /** How large the month's row draws the date navigation and the calendar chips. */
@@ -556,6 +582,7 @@ export function resolveToolbar(config: Readonly<Pick<Types.Config, 'toolbar'>>):
     reset: read('reset'),
     refresh: read('refresh'),
     search: read('search'),
+    overlay: read('overlay'),
     legend,
     size,
     buttons: Array.isArray(block.buttons) ? block.buttons.filter(isToolbarButton) : [],
@@ -745,6 +772,9 @@ export function normalizeNumericOptions(config: Types.Config): Types.Config {
   config.today_date_scale = toValidNumber(config.today_date_scale, Number.MIN_VALUE) ?? 1;
   config.past_date_scale = toValidNumber(config.past_date_scale, Number.MIN_VALUE) ?? 1;
   config.past_date_opacity = toValidPercentage(config.past_date_opacity) ?? 100;
+  // Any number of pixels above 0; anything else is the shipped width, so a lane always has room.
+  config.min_lane_width =
+    toValidNumber(config.min_lane_width, Number.MIN_VALUE) ?? DEFAULT_CONFIG.min_lane_width;
   if (toFontWeightCss(config.today_date_font_weight) === undefined) {
     config.today_date_font_weight = 'default';
   }
@@ -981,14 +1011,16 @@ export const BAR_WIDTH_OPTIONS_FOLDED_WHEN_UNUSABLE: ReadonlySet<string> = new S
  * height, and a cap takes `none`; anything else that is not a length folds the same way.
  *
  * `card_height` and `card_max_height` fold to `auto` and `none`, at the top level and in every
- * layout's block. A narrow key has no default of its own: unusable, it counts as unset and the
- * narrow form takes the wide value. Its own table, for the reason the bar width has one.
+ * layout's block. A narrow or compact key has no default of its own: unusable, it counts as unset
+ * and its form takes the card's value. Its own table, for the reason the bar width has one.
  */
 export const CARD_HEIGHT_OPTIONS_FOLDED_WHEN_UNUSABLE: ReadonlySet<string> = new Set([
   'card_height',
   'card_max_height',
   'narrow_card_height',
   'narrow_card_max_height',
+  'compact_card_height',
+  'compact_card_max_height',
 ]);
 
 /**
@@ -1454,6 +1486,8 @@ export function validateFoldedLengths(config: Types.Config): void {
  */
 export const LENGTH_OPTIONS_WITHOUT_PIXEL_DEFAULT: ReadonlySet<string> = new Set([
   'title_font_size',
+  // Unset by default, so a layout drawing lanes can tell a rule nobody set from one set to 0.
+  'day_separator_width',
   'progress_bar_width',
   'progress_bar_height',
   'height',
@@ -1647,12 +1681,22 @@ export function normalizeEntities(
           // wins (`configuredShowInLegend`).
           show_in_legend:
             typeof item.show_in_legend === 'boolean' ? item.show_in_legend : undefined,
+          // The same: only a boolean decides (`configuredHiddenByDefault`).
+          hidden_by_default:
+            typeof item.hidden_by_default === 'boolean' ? item.hidden_by_default : undefined,
+          // Trimmed, and blank or not a string is no lane: the entry draws into its calendar's.
+          lane:
+            typeof item.lane === 'string' && item.lane.trim() !== '' ? item.lane.trim() : undefined,
           label: item.label,
           // Unknown label types fall back to the legacy value-label behavior.
           label_type: Helpers.isLabelType(item.label_type) ? item.label_type : undefined,
           color: item.color || undefined,
           accent_color: item.accent_color || undefined,
           label_icon_color: item.label_icon_color || undefined,
+          // A length a picture can be drawn at, as a row's height is: a bare number is pixels,
+          // and a percentage, a keyword or a negative size draws the picture as tall as the text,
+          // as an unset size does, rather than at its own natural size.
+          label_image_size: toValidRowHeight(item.label_image_size),
           // A number above 0, or a string that reads as one; anything else draws at the card's
           // size, as an unset scale does.
           text_scale: toValidNumber(item.text_scale, Number.MIN_VALUE),
@@ -1660,6 +1704,23 @@ export function normalizeEntities(
           show_location: item.show_location,
           location_icon: item.location_icon || undefined,
           show_description: item.show_description,
+          // A countdown setting the card would not read is no setting, so the card's applies, as
+          // an unset one does: `show_countdown` takes a boolean or `once_per_day`, a limit a
+          // number of days from 0, and each switch a boolean.
+          show_countdown:
+            typeof item.show_countdown === 'boolean' ||
+            item.show_countdown === Constants.COUNTDOWN_ONCE_PER_DAY
+              ? item.show_countdown
+              : undefined,
+          show_countdown_allday:
+            typeof item.show_countdown_allday === 'boolean'
+              ? item.show_countdown_allday
+              : undefined,
+          countdown_max_days: toValidNumber(item.countdown_max_days, 0),
+          countdown_exact_days:
+            typeof item.countdown_exact_days === 'boolean' ? item.countdown_exact_days : undefined,
+          show_time_left:
+            typeof item.show_time_left === 'boolean' ? item.show_time_left : undefined,
           // Only a boolean decides; anything else follows the card, as an unset value does.
           show_weather: typeof item.show_weather === 'boolean' ? item.show_weather : undefined,
           compact_events_to_show: toValidNumber(item.compact_events_to_show, 0),
@@ -1704,13 +1765,47 @@ export function configuredShowInLegend(
   entities: ReadonlyArray<unknown> | undefined,
   entityId: string,
 ): boolean | undefined {
+  return configuredCalendarFlag(entities, entityId, 'show_in_legend');
+}
+
+/**
+ * Whether the configuration starts a calendar hidden in the calendar filter, as far as it says.
+ * Read across the whole list, the first block of the calendar that sets a boolean deciding, as
+ * {@link configuredShowInLegend} reads its option.
+ *
+ * @param entities - The card's `entities` list
+ * @param entityId - The calendar
+ * @returns The first boolean any block of that calendar sets, or `undefined` where none does
+ */
+export function configuredHiddenByDefault(
+  entities: ReadonlyArray<unknown> | undefined,
+  entityId: string,
+): boolean | undefined {
+  return configuredCalendarFlag(entities, entityId, 'hidden_by_default');
+}
+
+/**
+ * The first boolean any block of a calendar sets for one of the switches that belong to the
+ * calendar rather than to a block.
+ *
+ * @param entities - The card's `entities` list
+ * @param entityId - The calendar
+ * @param key - The switch
+ * @returns The first boolean, or `undefined` where no block sets one
+ */
+function configuredCalendarFlag(
+  entities: ReadonlyArray<unknown> | undefined,
+  entityId: string,
+  key: 'show_in_legend' | 'hidden_by_default',
+): boolean | undefined {
   if (!Array.isArray(entities)) return undefined;
 
   for (const entry of entities) {
     if (entry === null || typeof entry !== 'object') continue;
 
-    const { entity, show_in_legend } = entry as { entity?: unknown; show_in_legend?: unknown };
-    if (entity === entityId && typeof show_in_legend === 'boolean') return show_in_legend;
+    const block = entry as { entity?: unknown } & Partial<Record<typeof key, unknown>>;
+    const value = block[key];
+    if (block.entity === entityId && typeof value === 'boolean') return value;
   }
 
   return undefined;

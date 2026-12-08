@@ -76,6 +76,30 @@ async function click(editor: EditorHost, selector: string): Promise<void> {
   await editor.updateComplete;
 }
 
+/** The review's rows, each as "Term: value", a list's items joined by "; ". */
+function reviewRows(editor: EditorHost): string[] {
+  const words = (cell: Element): string => {
+    const items = [...cell.querySelectorAll('li')];
+    return items.length > 0
+      ? items.map((item) => item.textContent!.trim()).join('; ')
+      : cell.textContent!.trim();
+  };
+  return [...root(editor).querySelectorAll('.quick-setup-review > div')].map((row) =>
+    [...row.children].map(words).join(': '),
+  );
+}
+
+/** The notes the review draws under its rows, without the line every review ends on. */
+function hints(editor: EditorHost): string[] {
+  const all: string[] = [];
+  let at = root(editor).querySelector('.quick-setup-review')?.nextElementSibling;
+  for (; at; at = at.nextElementSibling) {
+    if (at.matches('p.hint')) all.push(at.textContent!.trim());
+  }
+  expect(all[all.length - 1]).toMatch(/^Settings Home Assistant keeps/);
+  return all.slice(0, -1);
+}
+
 afterEach(() => document.body.replaceChildren());
 
 describe('Quick Setup', () => {
@@ -171,16 +195,18 @@ describe('Quick Setup', () => {
     ).toEqual([
       'simple_agenda',
       'family_hub',
+      'small_card_big_picture',
       'now_and_next',
       'today_and_tomorrow',
       'birthdays_and_holidays',
       'house_log',
     ]);
-    // Each link is named for its example, so a list of links reads as six different ones.
+    // Each link is named for its example, so a list of links reads as seven different ones.
     const links = [...root(editor).querySelectorAll<HTMLAnchorElement>('.story-link')];
     expect(links.map((link) => link.textContent!.trim())).toEqual([
       'Read about Simple Agenda',
       'Read about Family Hub',
+      'Read about Small Card, Big Picture',
       'Read about Now & Next',
       'Read about Today & Tomorrow',
       'Read about Birthdays & Holidays',
@@ -235,12 +261,13 @@ describe('Quick Setup', () => {
       'quick_setup:card_title': 'Hall',
       'quick_setup:card_calendars': ['calendar.ben', 'calendar.anna'],
     });
+    // Ben keeps his own color; Anna, with none, takes the story's first, on both her blocks.
     expect(lastConfig(editor)).toMatchObject({
       title: 'Hall',
       entities: [
         { entity: 'calendar.ben', accent_color: '#123456' },
-        'calendar.anna',
-        { entity: 'calendar.anna', event_type: 'all_day' },
+        { entity: 'calendar.anna', accent_color: '#ff6c92' },
+        { entity: 'calendar.anna', event_type: 'all_day', accent_color: '#ff6c92' },
       ],
     });
 
@@ -309,21 +336,13 @@ describe('Quick Setup', () => {
     ).toEqual(['calendar.anna']);
     for (let i = 0; i < 3; i++) await click(editor, '[data-quick-setup-next]');
     expect(step(editor)).toBe('review');
-    const words = (cell: Element): string => {
-      const items = [...cell.querySelectorAll('li')];
-      return items.length > 0
-        ? items.map((item) => item.textContent!.trim()).join('; ')
-        : cell.textContent!.trim();
-    };
-    const rows = [...root(editor).querySelectorAll('.quick-setup-review > div')].map((row) =>
-      [...row.children].map(words).join(': '),
-    );
-    expect(rows).toEqual([
+    expect(reviewRows(editor)).toEqual([
       'Example: Family Hub',
       'Calendars: calendar.anna and calendar.ben',
       'Colors From the Example: calendar.anna',
       // Every layout the switcher offers, with its own days: a week here is not a week in List.
-      'Layouts: Grid · 7 days; List · 3 days; Columns · 7 days; Month',
+      // Grid names its hours, on the card's clock: it draws nothing entirely outside them.
+      'Layouts: Grid · 7 days · 7:00 AM–10:00 PM; List · 3 days; Columns · 7 days; Month',
       'Title: Our Week',
       'Weather: weather.home',
       // Show Toolbar turns on more than the switcher.
@@ -332,6 +351,11 @@ describe('Quick Setup', () => {
     expect(root(editor).querySelector('.quick-setup-review + .hint')?.textContent).toBe(
       'Each layout keeps its own number of days. Change one on that layout’s Which Events page once applied.',
     );
+    // Nothing on the Hub opens full size, so the review says nothing of it.
+    expect(hints(editor)).toEqual([
+      'Each layout keeps its own number of days. Change one on that layout’s Which Events page once applied.',
+      'Grid leaves out events entirely outside its hours.',
+    ]);
     // The example's color beside its calendar, drawn.
     expect(
       root(editor)
@@ -360,13 +384,67 @@ describe('Quick Setup', () => {
     }
   });
 
+  it('says what the card opens full size with, and that the preview does not open it', async () => {
+    // Backlog item 438. Simple Agenda's tap opens full size, which the editor's preview refuses.
+    const { editor } = await mount();
+    await click(editor, '[data-quick-setup-open]');
+    await click(editor, '[data-story="simple_agenda"]');
+    for (let i = 0; i < 4; i++) await click(editor, '[data-quick-setup-next]');
+
+    expect(reviewRows(editor).filter((row) => /^(Layout|Full Size)/.test(row))).toEqual([
+      'Layout: List · 3 days',
+      // Grid and a week, whatever the card itself shows.
+      'Full Size: Grid · 7 days · 7:00 AM–10:00 PM',
+    ]);
+    expect(hints(editor)).toEqual([
+      'Grid leaves out events entirely outside its hours.',
+      'Full size opens on the dashboard, not in this preview.',
+    ]);
+  });
+
+  it('names full size, on the home’s clock, only where something on the card opens it', async () => {
+    const editor = await mountEditor(structuredClone(OPENING), {
+      hass: fakeHass({
+        states: { 'calendar.anna': {}, 'calendar.ben': {} },
+        locale: { language: 'en', time_format: '24' },
+      }),
+    });
+    editor.addEventListener('config-changed', (event) =>
+      editor.setConfig(
+        structuredClone((event as CustomEvent<{ config: Record<string, unknown> }>).detail.config),
+      ),
+    );
+    await click(editor, '[data-quick-setup-open]');
+    await click(editor, '[data-story="today_and_tomorrow"]');
+    for (let i = 0; i < 4; i++) await click(editor, '[data-quick-setup-next]');
+
+    // The toolbar's Open Full Size; full size keeps the story's own hours.
+    expect(reviewRows(editor).filter((row) => /^(Layout|Full Size)/.test(row))).toEqual([
+      'Layouts: Grid · 2 days · 7:00–21:00; List · 2 days',
+      'Full Size: Grid · 7 days · 7:00–21:00',
+    ]);
+
+    // Without the toolbar nothing opens full size, and the review says nothing of it.
+    await click(editor, '[data-quick-setup-back]');
+    await changeField(editor, 'quick_setup:show_toolbar', false);
+    await click(editor, '[data-quick-setup-next]');
+    expect(reviewRows(editor).some((row) => row.startsWith('Full Size'))).toBe(false);
+    expect(hints(editor)).toEqual(['Grid leaves out events entirely outside its hours.']);
+
+    // A List card that opens nothing has neither note.
+    for (let i = 0; i < 4; i++) await click(editor, '[data-quick-setup-back]');
+    await click(editor, '[data-story="now_and_next"]');
+    for (let i = 0; i < 4; i++) await click(editor, '[data-quick-setup-next]');
+    expect(hints(editor)).toEqual([]);
+  });
+
   it('lays each example out as one row, its link beside it, over the shared option style', async () => {
     // `.wizard-option` stacks its contents and comes later in the stylesheet, so an example's row
     // has to win on specificity, or its link drops onto a line of its own.
     const { editor } = await mount();
     await click(editor, '[data-quick-setup-open]');
     const rows = [...root(editor).querySelectorAll<HTMLElement>('.story-option')];
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(7);
     for (const row of rows) expect(getComputedStyle(row).flexDirection).toBe('row');
   });
 
@@ -441,6 +519,28 @@ describe('Quick Setup', () => {
       'Show Empty Days: Off → Default',
       'Filter Duplicates: Same title, start, end and location → Default',
     ]);
+  });
+
+  it('keeps whether events may be edited or deleted, without listing either as replaced', async () => {
+    // Backlog item 437: Apply used to hand editing back to a card that had turned it off.
+    const { editor } = await mount({
+      ...OPENING,
+      allow_event_edit: false,
+      allow_event_delete: false,
+    });
+    await click(editor, '[data-quick-setup-open]');
+    await click(editor, '[data-story="family_hub"]');
+    for (let i = 0; i < 4; i++) await click(editor, '[data-quick-setup-next]');
+    const items = [...root(editor).querySelectorAll('[data-quick-setup-replaced] li')].map((item) =>
+      item.textContent!.trim(),
+    );
+
+    expect(items).toEqual(['Show Empty Days: Off → Default']);
+    await click(editor, '[data-quick-setup-apply]');
+    expect(lastConfig(editor)).toMatchObject({
+      allow_event_edit: false,
+      allow_event_delete: false,
+    });
   });
 
   it('starts a fresh card with no calendar chosen, rather than the one it was started with', async () => {
